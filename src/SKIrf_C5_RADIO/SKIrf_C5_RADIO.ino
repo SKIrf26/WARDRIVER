@@ -1,0 +1,215 @@
+/*
+ * ============================================================
+ *  SKIrf C5 RADIO  -  5 GHz sidecar for the SKIrf Wardriver on the M5Stack Tab5
+ * ============================================================
+ *  Copyright (C) 2026 SKIrf Labs.
+ *  This program is free software: you can redistribute it and/or modify it
+ *  under the terms of the GNU General Public License as published by the
+ *  Free Software Foundation, either version 3 of the License, or (at your
+ *  option) any later version. It comes with NO WARRANTY. See ../../LICENSE.
+ *  SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ *  The Tab5's own radio (ESP32-C6) is 2.4 GHz only. Flash this onto any ESP32-C5 board
+ *  (the NM-CYD-C5 works: its GPS connector becomes the link) and wire it to the Tab5:
+ *
+ *      Tab5 Ext.Port G49 (TX)  ->  C5 LINK_RX   (CYD: GPS header pin 4)
+ *      Tab5 Ext.Port G50 (RX)  <-  C5 LINK_TX   (CYD: GPS header pin 5)
+ *      Tab5 GND                --  C5 GND
+ *      Power the C5 from its own USB-C (the Tab5's USB-A port works).
+ *
+ *  The Tab5 asks for a sweep; this board runs it on the channels asked for (normally
+ *  5 GHz only, while the Tab5's C6 sweeps 2.4 GHz at the same time) and sends every
+ *  access point back as one text line. Protocol: src/SKIrf_WARDRIVER_TAB5/SKIrf_C5Link.h
+ *
+ *  Arduino: Tools > Board "ESP32C5 Dev Module" (esp32 by Espressif 3.3.x).
+ *  With SKIRF_C5R_CYD_SCREEN 1 the CYD's screen shows the link status (needs LovyanGFX);
+ *  set it to 0 for a bare C5 board (XIAO ESP32-C5, DevKitC-1, ...).
+ * ============================================================
+ */
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
+
+#define C5R_FW            "1.0"
+#define LINK_RX           4        // from the Tab5's TX (G49)
+#define LINK_TX           5        // to the Tab5's RX (G50)
+#define LINK_BAUD         921600
+#define C5R_COUNTRY       "US"     // changed by the Tab5 ($CC) at start-up
+#ifndef SKIRF_C5R_CYD_SCREEN
+#define SKIRF_C5R_CYD_SCREEN 1
+#endif
+
+#if SKIRF_C5R_CYD_SCREEN
+#include "SKIrf_C5_CYD_LGFX.h"
+LGFX lcd;
+// The CYD's ST7789 shows red and blue swapped (same as SKIRF_PANEL_BGR in the main sketch)
+constexpr uint16_t BGR(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((uint16_t)(b & 0xF8) << 8) | ((uint16_t)(g & 0xFC) << 3) | (r >> 3));
+}
+#endif
+
+HardwareSerial Link(1);
+
+volatile bool scanDone = false;
+bool scanning = false;
+bool evtRegistered = false;
+unsigned long scanStartMs = 0, lastHostMs = 0, lastDrawMs = 0;
+uint32_t sweeps = 0, lastCount = 0, last5 = 0, totalAps = 0, cmdErrors = 0;
+char country[4] = C5R_COUNTRY;
+char lineBuf[128];
+int lineLen = 0;
+char macStr[18] = "";
+
+static void onScanDone(void*, esp_event_base_t, int32_t, void*) { scanDone = true; }
+
+void sendLine(const char* s) { Link.print(s); Link.print('\n'); }
+
+void sendHello(const char* tag) {
+  char b[64];
+  snprintf(b, sizeof(b), "$%s,SKIrf-C5R,%s,%s", tag, C5R_FW, macStr);
+  sendLine(b);
+}
+
+void radioUp() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  delay(50);
+  esp_wifi_set_ps(WIFI_PS_NONE);
+#if defined(WIFI_BAND_MODE_AUTO)
+  WiFi.setBandMode(WIFI_BAND_MODE_AUTO);
+#endif
+  esp_wifi_set_country_code(country, false);
+  if (!evtRegistered && esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &onScanDone, NULL) == ESP_OK)
+    evtRegistered = true;
+}
+
+void startScan(uint16_t m24, uint32_t m5, int actMin, int actMax, int passive) {
+  if (scanning) { esp_wifi_scan_stop(); scanning = false; }
+  wifi_scan_config_t c;
+  memset(&c, 0, sizeof(c));
+  c.show_hidden = true;
+  c.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+  c.scan_time.active.min = constrain(actMin, 10, 1000);
+  c.scan_time.active.max = constrain(actMax, 10, 1500);
+  c.scan_time.passive = constrain(passive, 10, 1500);
+  c.channel_bitmap.ghz_2_channels = m24;
+  c.channel_bitmap.ghz_5_channels = m5;
+  scanDone = false;
+  esp_err_t e = esp_wifi_scan_start(&c, false);
+  if (e != ESP_OK) {
+    char b[64];
+    snprintf(b, sizeof(b), "$ERR,scan %s", esp_err_to_name(e));
+    sendLine(b);
+    return;
+  }
+  scanning = true;
+  scanStartMs = millis();
+}
+
+void harvest() {
+  wifi_ap_record_t r;
+  uint32_t n = 0, n5 = 0;
+  char b[140];
+  while (esp_wifi_scan_get_ap_record(&r) == ESP_OK) {
+    char hex[65];
+    int k = 0;
+    for (int i = 0; i < 32 && r.ssid[i]; i++) k += snprintf(hex + k, sizeof(hex) - k, "%02X", r.ssid[i]);
+    hex[k] = 0;
+    snprintf(b, sizeof(b), "$AP,%02X:%02X:%02X:%02X:%02X:%02X,%d,%d,%d,%s",
+             r.bssid[0], r.bssid[1], r.bssid[2], r.bssid[3], r.bssid[4], r.bssid[5],
+             (int)r.rssi, (int)r.primary, (int)r.authmode, hex);
+    sendLine(b);
+    n++;
+    if (r.primary > 14) n5++;
+  }
+  esp_wifi_clear_ap_list();
+  snprintf(b, sizeof(b), "$DONE,%lu", (unsigned long)n);
+  sendLine(b);
+  sweeps++; lastCount = n; last5 = n5; totalAps += n;
+  scanning = false;
+}
+
+void handleLine(char* s) {
+  if (s[0] != '$') { cmdErrors++; return; }
+  lastHostMs = millis();
+  if (!strcmp(s, "$PING")) { sendHello("PONG"); return; }
+  if (!strcmp(s, "$STOP")) { if (scanning) esp_wifi_scan_stop(); scanning = false; return; }
+  if (!strncmp(s, "$CC,", 4)) {
+    strncpy(country, s + 4, 2); country[2] = 0;
+    esp_wifi_set_country_code(country, false);
+    return;
+  }
+  if (!strncmp(s, "$SCAN,", 6)) {
+    unsigned m24 = 0; unsigned long m5 = 0; int a = 40, b = 90, p = 110;
+    if (sscanf(s + 6, "%x,%lx,%d,%d,%d", &m24, &m5, &a, &b, &p) >= 2) startScan((uint16_t)m24, (uint32_t)m5, a, b, p);
+    else { cmdErrors++; sendLine("$ERR,bad scan"); }
+    return;
+  }
+  cmdErrors++;
+}
+
+#if SKIRF_C5R_CYD_SCREEN
+void drawStatus() {
+  bool host = lastHostMs && millis() - lastHostMs < 6000;
+  lcd.startWrite();
+  lcd.fillRect(0, 60, lcd.width(), lcd.height() - 60, TFT_BLACK);
+  lcd.setTextDatum(TL_DATUM);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setTextColor(host ? BGR(46, 224, 110) : BGR(255, 168, 0), TFT_BLACK);
+  lcd.drawString(host ? "TAB5 LINKED" : "WAITING FOR TAB5", 10, 70);
+  lcd.setFont(&fonts::FreeSans9pt7b);
+  lcd.setTextColor(TFT_WHITE, TFT_BLACK);
+  char b[48];
+  snprintf(b, sizeof(b), "%s  sweeps %lu", scanning ? "SWEEPING" : "idle", (unsigned long)sweeps); lcd.drawString(b, 10, 110);
+  snprintf(b, sizeof(b), "last %lu APs (%lu on 5 GHz)", (unsigned long)lastCount, (unsigned long)last5); lcd.drawString(b, 10, 136);
+  snprintf(b, sizeof(b), "total %lu  country %s", (unsigned long)totalAps, country); lcd.drawString(b, 10, 162);
+  snprintf(b, sizeof(b), "link RX%d TX%d  %d baud", LINK_RX, LINK_TX, LINK_BAUD); lcd.drawString(b, 10, 188);
+  lcd.endWrite();
+}
+#endif
+
+void setup() {
+  Serial.begin(115200);
+  Link.setRxBufferSize(1024);
+  Link.setTxBufferSize(4096);
+  Link.begin(LINK_BAUD, SERIAL_8N1, LINK_RX, LINK_TX);
+  radioUp();
+  uint8_t m[6];
+  WiFi.macAddress(m);
+  snprintf(macStr, sizeof(macStr), "%02X%02X%02X%02X%02X%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+#if SKIRF_C5R_CYD_SCREEN
+  lcd.init();
+  lcd.setRotation(1);
+  lcd.setBrightness(160);
+  lcd.fillScreen(TFT_BLACK);
+  lcd.setFont(&fonts::Orbitron_Light_24);
+  lcd.setTextColor(BGR(255, 128, 0), TFT_BLACK);
+  lcd.drawString("SKIrf C5 RADIO", 10, 14);
+  lcd.setFont(&fonts::FreeSans9pt7b);
+  lcd.setTextColor(BGR(150, 150, 150), TFT_BLACK);
+  lcd.drawString("5 GHz sidecar for the Tab5  fw " C5R_FW, 10, 42);
+  drawStatus();
+#endif
+  sendHello("HELLO");
+  Serial.println("SKIrf C5 RADIO ready");
+}
+
+void loop() {
+  while (Link.available() > 0) {
+    int c = Link.read();
+    if (c < 0) break;
+    if (c == '\r') continue;
+    if (c == '\n') { lineBuf[lineLen] = 0; if (lineLen) handleLine(lineBuf); lineLen = 0; continue; }
+    if (c == '$') lineLen = 0;
+    if (lineLen < (int)sizeof(lineBuf) - 1) lineBuf[lineLen++] = (char)c; else lineLen = 0;
+  }
+  if (scanning && scanDone) harvest();
+  if (scanning && millis() - scanStartMs > 15000) {   // stuck: give back what there is
+    esp_wifi_scan_stop();
+    harvest();
+  }
+#if SKIRF_C5R_CYD_SCREEN
+  if (millis() - lastDrawMs > 500) { lastDrawMs = millis(); drawStatus(); }
+#endif
+  delay(2);
+}

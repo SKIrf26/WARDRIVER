@@ -80,6 +80,10 @@ It is passive: it only receives the beacons and adverts that devices broadcast o
 
 **Tip:** Android allows an app about 4 Wi-Fi scans every 2 minutes. Turn off **Developer options > Wi-Fi scan throttling** to catch far more networks; the app walks you through it (Settings > Phone).
 
+## M5Stack Tab5 port (experimental)
+
+[`src/SKIrf_WARDRIVER_TAB5/`](src/SKIrf_WARDRIVER_TAB5/) runs the same wardriver on the M5Stack Tab5's 5" screen, with a GPS on PORT.A. The Tab5's own radio is 2.4 GHz only, so it borrows an ESP32-C5 for 5 GHz: flash [`src/SKIrf_C5_RADIO/`](src/SKIrf_C5_RADIO/) onto any C5 board (a CYD works) and wire it with three wires. The two radios then sweep 2.4 and 5 GHz at the same time. Wiring, build steps and status: [docs/TAB5.md](docs/TAB5.md).
+
 ## What you need
 
 - An **NM-CYD-C5** board and a USB-C **data** cable
@@ -127,6 +131,7 @@ The illustrated user guide covers set-up, every screen, the settings, uploading,
 - Plain-text help: [help/](help/) (getting started, flashing, troubleshooting, FAQ)
 - Android app: [android/README.md](android/README.md)
 - For developers: [docs/BUILDING.md](docs/BUILDING.md) and [docs/CODE_MAP.md](docs/CODE_MAP.md)
+- M5Stack Tab5 port: [docs/TAB5.md](docs/TAB5.md)
 
 ## Beta status: what to expect
 
