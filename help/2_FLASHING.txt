@@ -1,11 +1,11 @@
 2. FLASHING THE .bin FILE
 =========================
 
-You need: the file SKIrf_WARDRIVER_C5_CYD_Beta_1.bin (and SHA256SUMS.txt) from the project's Releases page, the
+You need: the file SKIrf_WARDRIVER_C5_CYD_Beta_2.bin (and SHA256SUMS.txt) from the project's Releases page, the
 board, a USB-C DATA cable, and a computer with Python 3.
 
  1. Check the download (optional but recommended)
-      Windows PowerShell:   Get-FileHash .\SKIrf_WARDRIVER_C5_CYD_Beta_1.bin -Algorithm SHA256
+      Windows PowerShell:   Get-FileHash .\SKIrf_WARDRIVER_C5_CYD_Beta_2.bin -Algorithm SHA256
       macOS / Linux:        shasum -a 256 -c SHA256SUMS.txt
     The value must match the line for that file in SHA256SUMS.txt.
 
@@ -21,11 +21,11 @@ board, a USB-C DATA cable, and a computer with Python 3.
       Linux     /dev/ttyUSB0 or /dev/ttyACM0   (you may need to be in the "dialout" group)
 
  4. Write the file (replace YOUR_PORT):
-      esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x0 SKIrf_WARDRIVER_C5_CYD_Beta_1.bin
+      esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x0 SKIrf_WARDRIVER_C5_CYD_Beta_2.bin
     ("write_flash" with an underscore is the older spelling and also works on older esptool versions.)
 
  5. When it says "Hash of data verified" and "Hard resetting", the board restarts by itself.
-    Calibrate the touch screen (tap the marker in each corner). The boot screen shows BETA 1 under the logo.
+    Calibrate the touch screen (tap the marker in each corner). The boot screen shows BETA 2 under the logo.
 
 If the computer cannot connect to the board
 -------------------------------------------
@@ -40,10 +40,21 @@ If the computer cannot connect to the board
 What flashing changes
 ---------------------
 Writing this file replaces the software and RESETS THE SETTINGS SAVED IN THE BOARD: touch calibration, theme,
-brightness, orientation, GPS pins (set them again!), Save logs to, Pro mode settings and your records (best run,
+brightness, orientation, GPS pins (set them again!), Save logs to, cluster role, Pro mode settings and your records (best run,
 lifetime total). Files on the
 microSD card are not touched: your logs and the saved Wi-Fi and API keys stay. (Without a card, logs and keys kept
 in the board's flash may be lost when you flash.)
+
+Updating from Beta 1 and keeping your settings
+----------------------------------------------
+The release also has SKIrf_WARDRIVER_C5_CYD_Beta_2_APP-ONLY_0x10000.bin. It holds only the application, so it
+keeps touch calibration, GPS pins, theme, records and the logs in the board's flash:
+      esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x10000 SKIrf_WARDRIVER_C5_CYD_Beta_2_APP-ONLY_0x10000.bin
+Use it only over Beta 1 or Beta 2. On a new board, or if the board does not start afterwards, write the full .bin at 0x0.
+
+Web flasher
+-----------
+The project's web flasher (Chrome or Edge on a computer) writes the full image with no tools to install.
 
 Updating later
 --------------

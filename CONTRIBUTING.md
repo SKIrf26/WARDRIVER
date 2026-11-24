@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for taking an interest. This is a small project at **Beta 1**, so the most useful help right now is **testing and bug reports**.
+Thanks for taking an interest. This is a small project at **Beta 2**, so the most useful help right now is **testing and bug reports**.
 
 ## Reporting a problem
 Open an issue and pick **Bug report**. The form asks for what is needed:

@@ -21,13 +21,14 @@ Parts to add
                API keys are kept on the card and in the board.
   Buzzer       Optional. A small PASSIVE buzzer or piezo: + to IO26, - to GND. Without it the board is silent.
   Phone/laptop Optional. Used for the web portal: download logs, save your Wi-Fi and API keys.
+  More units   Optional. Other boards, or Piglet nodes, to run as a cluster (see "Cluster" below).
 
 Step by step
 ------------
  1. Put the software on the board: help/2_FLASHING.txt.
  2. The first start asks you to calibrate touch: TOUCH CAL, "Tap the four corners". Tap the marker that appears
     in each corner in turn (a stylus or fingernail tip works best). The board says "Cal saved" and restarts.
- 3. The boot screen shows the SKIrf logo with BETA 1 under it.
+ 3. The boot screen shows the SKIrf logo with BETA 2 under it.
  4. Next comes the WEB PORTAL screen for 60 seconds, longer while you use it (see "The web portal" below). Tap SKIP
     if you do not need it.
  5. You land on HOME: a radar, the START WARDRIVE button, and GPS, LOGS and SETTINGS.
@@ -44,7 +45,7 @@ tabs:
   Logs     your runs, newest first: download one, select several to upload / download as .zip / delete
   Upload   send selected or all logs to WiGLE, WDGWars or both (the board then leaves the hotspot, joins your home
            Wi-Fi, shows the progress on its screen and turns Wi-Fi off again; open the portal later to see results)
-  Setup    home Wi-Fi, WiGLE API name and token, WDGWars API key, the run journal, delete all logs
+  Setup    the Cluster card, home Wi-Fi, WiGLE API name and token, WDGWars API key, the run journal, delete all logs
 Open it again any time from Settings > Web portal. When the board is on your home Wi-Fi (Settings > Wi-Fi > CONNECT),
 the same page is at the address shown on the Wi-Fi screen.
 
@@ -53,6 +54,20 @@ Uploading your runs
  1. Save your home Wi-Fi (Settings > Wi-Fi > NETWORKS, or in the web portal) and your API keys (web portal).
  2. Open LOGS, tap the runs to select them (or ALL), then tap WIGLE or WDGW. The board joins your home Wi-Fi and
     uploads each file.
+
+Cluster (Core / Node / Solo)
+----------------------------
+Several scanners can work together. One unit is the CORE: it does not scan, it logs everything the others send,
+with its own GPS, into one WiGLE CSV. The others are NODES: they scan their share of the channels and send each
+find to the Core (no GPS needed, no log of their own). SOLO is the normal wardriver and the default.
+The cluster uses ESP-NOW on Wi-Fi channel 6 with the protocol Piglet uses, so Piglet nodes can join a CYD Core and a
+CYD Node can join a Piglet Core.
+ 1. Stop any run. Settings > Cluster role > Unit role: tap to pick Solo, Core or Node (also in the portal's Setup tab).
+ 2. On the Core, Nodes scan sets what the Nodes do (Both, Wi-Fi or BLE). In the portal you can give each node its
+    own job, or add one by MAC before it joins.
+ 3. Start a run on the Core first (it needs a GPS fix to log), then on the Nodes.
+ 4. The Core's run screen says CORE: 2 NODES; a Node says SEARCHING FOR CORE, then NODE: LINKED.
+    Settings > Cluster role > Cluster status shows who joined and what each sent.
 
 Next
 ----

@@ -10,7 +10,9 @@ Turn an Arduino build folder into the release file(s) and a checksum list.
 (arduino-cli compile --export-binaries, or Arduino IDE: Sketch > Export Compiled Binary).
 
 Outputs (default folder: ./out):
-  SKIrf_WARDRIVER_C5_CYD_Beta_1.bin   single image, write at address 0x0
+  SKIrf_WARDRIVER_C5_CYD_Beta_2.bin   single image, write at address 0x0
+  SKIrf_WARDRIVER_C5_CYD_Beta_2_APP-ONLY_0x10000.bin   the application only, write at 0x10000 over an
+                                      earlier build to keep the settings saved in the board
   SHA256SUMS.txt
 
 Why not just use the *.merged.bin? It is padded with blank bytes to the full flash size, so writing it also
@@ -22,7 +24,7 @@ import hashlib
 import os
 import sys
 
-NAME = "SKIrf_WARDRIVER_C5_CYD_Beta_1"
+NAME = "SKIrf_WARDRIVER_C5_CYD_Beta_2"
 
 CHIP = "esp32c5"
 BOOT_OFFSET = 0x2000  # where the bootloader image (starts with 0xE9) sits in the merged file
@@ -73,7 +75,10 @@ def main():
     full = os.path.join(out, NAME + ".bin")
     with open(full, "wb") as f:
         f.write(merged[:end])
-    files = [full]
+    appf = os.path.join(out, NAME + "_APP-ONLY_0x10000.bin")
+    with open(appf, "wb") as f:
+        f.write(app)
+    files = [full, appf]
     sums = os.path.join(out, "SHA256SUMS.txt")
     with open(sums, "w") as f:
         for p in files:
@@ -83,6 +88,7 @@ def main():
     for p in files:
         print("  %s  (%d bytes)" % (p, os.path.getsize(p)))
     print("\nFlash it with:\n  esptool --chip %s --port <PORT> --baud 460800 write-flash 0x0 %s" % (CHIP, os.path.basename(full)))
+    print("Update and keep settings:\n  esptool --chip %s --port <PORT> --baud 460800 write-flash 0x10000 %s" % (CHIP, os.path.basename(appf)))
 
 
 if __name__ == "__main__":

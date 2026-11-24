@@ -24,8 +24,11 @@ The interface icons are 4-bit masks rendered from the Material Design Icons webf
 ## About the vehicle art
 The vehicle sprites are original pixel art drawn by `tools/art/vehicles.py` for this project and are covered by the project's GPL v3 licence.
 
+## About the cluster protocol
+The cluster code (`src/SKIrf_WARDRIVER_C5_CYD/skirf_mesh.h`) is SKIrf's own, under GPL v3. To work with Piglet nodes it uses the ESP-NOW frame layouts that the Piglet project ([drdray1/piglet](https://github.com/drdray1/piglet), Midwest Gadgets) publishes in its `docs/PROTOCOL.md`. It was written from that description only; no Piglet source code is included. Piglet itself is under CC BY-NC 4.0.
+
 ## Trademarks
-WiGLE, WDGWars, RockBase, NMTech, Espressif, Arduino and the other names that appear in this project belong to their respective owners. They are used only to describe what the firmware works with. This project is not affiliated with, endorsed by, or sponsored by any of them.
+WiGLE, WDGWars, Piglet, Midwest Gadgets, RockBase, NMTech, Espressif, Arduino and the other names that appear in this project belong to their respective owners. They are used only to describe what the firmware works with. This project is not affiliated with, endorsed by, or sponsored by any of them.
 
 ## Binary releases
 A pre-built `.bin` attached to a GitHub Release contains compiled code from the components above. The library sources are available from the projects named in the table.

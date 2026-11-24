@@ -4,7 +4,7 @@
 
 **Dual-band wardriver for the NM-CYD-C5 ("cheap yellow display", ESP32-C5)**
 
-![Status](https://img.shields.io/badge/status-Beta%201-orange)
+![Status](https://img.shields.io/badge/status-Beta%202-orange)
 ![Board](https://img.shields.io/badge/board-NM--CYD--C5-blue)
 ![Licence](https://img.shields.io/badge/licence-GPL%20v3-green)
 
@@ -17,6 +17,8 @@
 ## What it is
 
 SKIrf Wardriver turns the NM-CYD-C5 board (ESP32-C5, 2.8 inch touchscreen) into a pocket wardriver. Add a GPS module and a microSD card, pick your ride, and it **listens** for Wi-Fi networks on **both 2.4 GHz and 5 GHz** and for **Bluetooth LE** devices. It logs each one with its position in the **WiGLE CSV format**, and can upload your runs to **WiGLE** and **WDGWars** straight from the board.
+
+**New in Beta 2: cluster mode.** A board can be a **Core** that logs, with its own GPS, what a group of scanners finds, or a **Node** that scans and sends its finds to a Core. It speaks the ESP-NOW mesh protocol that [Piglet](https://github.com/drdray1/piglet) nodes use, so it can run your Piglet nodes or join a Piglet Core.
 
 It is passive: it only receives the beacons and adverts that devices broadcast openly. It does not connect to, attack, or crack anyone's network.
 
@@ -38,6 +40,7 @@ It is passive: it only receives the beacons and adverts that devices broadcast o
 - **Pro mode**: an operator console with RSSI windows, channel plans, GPS gates, scan interval and a live session readout
 - Themes (eight accent colours plus WDGW pink + cyan), four screen orientations, brightness presets, drag-to-scroll lists everywhere
 - Logs to the microSD card, or to the board's own flash when no card is fitted; Settings > Storage tests the card and picks where logs go (Auto / Card / Flash)
+- **Cluster (Core / Node / Solo)**: a Core logs what its Nodes find with its own GPS; Nodes share out the 2.4 and 5 GHz channels and need no GPS. Piglet-compatible ESP-NOW on Wi-Fi channel 6. Set it in Settings > Cluster role or the portal's Cluster card, give each node its own job (Wi-Fi, BLE or both), and watch who joined on the Cluster status screen
 
 <table>
 <tr>
@@ -57,8 +60,9 @@ It is passive: it only receives the beacons and adverts that devices broadcast o
 <td><img src="docs/images/portal_logs.png" width="230" alt="Portal: Logs"></td>
 <td><img src="docs/images/portal_upload.png" width="230" alt="Portal: Upload"></td>
 <td><img src="docs/images/portal_setup.png" width="230" alt="Portal: Setup"></td>
+<td><img src="docs/images/portal_cluster.png" width="230" alt="Portal: Cluster card"></td>
 </tr>
-<tr align="center"><td>Logs</td><td>Upload</td><td>Setup</td></tr>
+<tr align="center"><td>Logs</td><td>Upload</td><td>Setup</td><td>Cluster</td></tr>
 </table>
 
 ## Android app
@@ -93,16 +97,22 @@ Not sure where to start? Read [READ_ME_FIRST.txt](READ_ME_FIRST.txt) and the [he
 
 ### Flash the firmware file
 
-1. Download `SKIrf_WARDRIVER_C5_CYD_Beta_1.bin` and `SHA256SUMS.txt` from the [Releases page](https://github.com/SKIrf26/WARDRIVER/releases).
+1. Download `SKIrf_WARDRIVER_C5_CYD_Beta_2.bin` and `SHA256SUMS.txt` from the [Releases page](https://github.com/SKIrf26/WARDRIVER/releases).
 2. Install Python 3, then `pip install esptool`.
 3. Plug in the board (left USB-C port) and run:
 
    ```
-   esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x0 SKIrf_WARDRIVER_C5_CYD_Beta_1.bin
+   esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x0 SKIrf_WARDRIVER_C5_CYD_Beta_2.bin
    ```
-4. The board restarts. The first start asks you to calibrate the touch screen: tap the marker in each of the four corners. The boot screen shows **BETA 1** under the logo.
+4. The board restarts. The first start asks you to calibrate the touch screen: tap the marker in each of the four corners. The boot screen shows **BETA 2** under the logo.
 
-Writing the image resets saved settings (touch calibration, theme, records). Logs and saved Wi-Fi / API keys on the microSD card stay. Step-by-step help, including checking the download, is in [help/2_FLASHING.txt](help/2_FLASHING.txt).
+Writing the image resets saved settings (touch calibration, theme, records). Logs and saved Wi-Fi / API keys on the microSD card stay.
+
+**Updating from Beta 1 and keeping your settings:** write `SKIrf_WARDRIVER_C5_CYD_Beta_2_APP-ONLY_0x10000.bin` at `0x10000` instead:
+
+```
+esptool --chip esp32c5 --port YOUR_PORT --baud 460800 write-flash 0x10000 SKIrf_WARDRIVER_C5_CYD_Beta_2_APP-ONLY_0x10000.bin
+``` Step-by-step help, including checking the download, is in [help/2_FLASHING.txt](help/2_FLASHING.txt).
 
 ### Build it yourself
 
@@ -110,22 +120,23 @@ The complete source is in [`src/`](src/). [docs/BUILDING.md](docs/BUILDING.md) l
 
 ## Documentation
 
-The illustrated user guide covers set-up, every screen, the settings, uploading, troubleshooting and care:
+The illustrated user guide covers set-up, every screen, the settings, uploading, the cluster, troubleshooting and care:
 
-- [User guide (PDF)](docs/SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide.pdf)
-- Booklet versions for printing two-sided: [flip on long edge](docs/SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide_BOOKLET_flip-long-edge.pdf) / [flip on short edge](docs/SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide_BOOKLET_flip-short-edge.pdf)
+- [User guide (PDF)](docs/SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide.pdf)
+- Booklet versions for printing two-sided: [flip on long edge](docs/SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide_BOOKLET_flip-long-edge.pdf) / [flip on short edge](docs/SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide_BOOKLET_flip-short-edge.pdf)
 - Plain-text help: [help/](help/) (getting started, flashing, troubleshooting, FAQ)
 - Android app: [android/README.md](android/README.md)
 - For developers: [docs/BUILDING.md](docs/BUILDING.md) and [docs/CODE_MAP.md](docs/CODE_MAP.md)
 
 ## Beta status: what to expect
 
-This is **Beta 1**, the first public release. Expect rough edges, and expect some behaviour to change.
+This is **Beta 2**. Expect rough edges, and expect some behaviour to change.
 
 - A run scans and logs only while the GPS has a fix. Give the module a clear view of the sky; the first fix can take a few minutes.
 - The web portal's hotspot (`SKIrf_WARDRIVER`) is **open** (no password) while it is up (60 seconds, longer while the page is open). Do not leave it running in a crowded place. See [SECURITY.md](SECURITY.md).
 - The Wi-Fi country is set to US in the source (`SKIRF_WIFI_COUNTRY`), which allows 5 GHz channels 149-165. Change it and build your own if you are elsewhere.
 - Sound needs a small **passive** buzzer fitted to the board.
+- A cluster run uses Wi-Fi channel 6 and closes the web portal's hotspot while it runs. Start the Core first; it needs a GPS fix to log, Nodes do not.
 
 Found a problem? Open an issue with the **Bug report** form and include what the Serial Monitor (115200 baud) printed.
 
@@ -139,7 +150,7 @@ SKIrf Wardriver is free software released under the **GNU General Public License
 
 It is built with third-party components under their own licences (LGPL, Apache 2.0, BSD, MIT, SIL OFL): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-WiGLE, WDGWars, RockBase, NMTech, Espressif, Arduino and other names belong to their owners. This project is not affiliated with, or endorsed by, any of them.
+WiGLE, WDGWars, Piglet, Midwest Gadgets, RockBase, NMTech, Espressif, Arduino and other names belong to their owners. This project is not affiliated with, or endorsed by, any of them.
 
 ## Project files
 
@@ -150,6 +161,6 @@ WiGLE, WDGWars, RockBase, NMTech, Espressif, Arduino and other names belong to t
 | `help/` | Plain-text help: getting started, flashing, troubleshooting, FAQ |
 | `firmware/` | How the release `.bin` is flashed and checked |
 | `docs/` | User guide PDFs, build notes, code map, release steps, images |
-| `tools/` | Script that turns a build into the release `.bin` and checksum; `tools/art/` makes the sprites, icons and fonts |
+| `tools/` | Script that turns a build into the release `.bin` files and checksums; `tools/art/` makes the sprites, icons and fonts; `tools/web/` the portal; `tools/guide/` the user guide PDFs |
 | `licenses/` | Licence texts of the third-party components |
 | `CHANGELOG.md`, `RELEASE_NOTES.md` | What is in each release |

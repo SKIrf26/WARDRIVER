@@ -60,7 +60,17 @@ Can I use the board while driving?
   driving. The STOP button needs two taps so a bump will not end your run.
 
 How do I update?
-  Flash the newer .bin over USB (help/2_FLASHING.txt).
+  Flash the newer .bin over USB (help/2_FLASHING.txt), or use the web flasher. Coming from Beta 1, the APP-ONLY file
+  written at 0x10000 keeps your settings.
+
+What is cluster mode?
+  New in Beta 2. A CORE logs, with its own GPS, what NODES find and send it over ESP-NOW (Wi-Fi channel 6); the Nodes
+  share out the channels so the cluster covers more at once. SOLO is the normal wardriver. It uses the same
+  protocol as Piglet, so it works with Piglet nodes and a Piglet Core. Settings > Cluster role, or the Cluster card
+  in the web portal.
+
+Can the Android app join a cluster?
+  No. Phones cannot use ESP-NOW.
 
 Is it legal to use?
   Listening to openly broadcast Wi-Fi and Bluetooth is lawful in many places, but laws differ. You are responsible for

@@ -13,8 +13,10 @@ Logs are not saved to the SD card ........................... help/3_TROUBLESHOO
 I cannot reach the web portal ............................... help/3_TROUBLESHOOTING.txt, G
 Upload to WiGLE or WDGWars fails ............................ help/3_TROUBLESHOOTING.txt, H
 No sound ..................................................... Needs a passive buzzer on IO26 and GND (help/3_TROUBLESHOOTING.txt, I)
-How do I update to a newer release? ......................... Flash the new .bin again (help/2_FLASHING.txt)
+How do I update to a newer release? ......................... Flash the new .bin again (help/2_FLASHING.txt);
+                                                              APP-ONLY at 0x10000 keeps your settings
+A Node never joins / Core logs nothing (cluster) ............ help/3_TROUBLESHOOTING.txt, J
 Anything else ................................................ help/4_FAQ.txt and the user guide (docs folder)
 
 If it is still stuck, open an issue on the project page (Bug report form). Include the release shown on the boot
-screen (BETA 1), what you did, and what the Serial Monitor (115200 baud) printed.
+screen (BETA 2), what you did, and what the Serial Monitor (115200 baud) printed.

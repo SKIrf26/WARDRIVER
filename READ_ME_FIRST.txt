@@ -1,10 +1,14 @@
-SKIrf WARDRIVER  -  NM-CYD-C5  -  BETA 1
+SKIrf WARDRIVER  -  NM-CYD-C5  -  BETA 2
 =======================================
 
 Welcome. SKIrf Wardriver turns your NM-CYD-C5 board (the ESP32-C5 "cheap yellow display" with the 2.8 inch touch
 screen) into a pocket wardriver. With a GPS module fitted it listens for Wi-Fi networks on 2.4 GHz and 5 GHz and for
 Bluetooth LE devices, and logs each one with its position in the WiGLE CSV format. Runs can be uploaded to WiGLE and
 WDGWars from the board.
+
+New in Beta 2: CLUSTER mode. A board can be a CORE (logs what other scanners find, with its own GPS), a NODE
+(scans and sends its finds to a Core) or SOLO (the normal wardriver). It speaks the same radio protocol as Piglet
+nodes, so it works with a Piglet cluster. Settings > Cluster role, or the Cluster card in the web portal.
 
 It only listens. It never attacks and never joins anyone's network.
 
@@ -43,16 +47,17 @@ WHAT IS IN THIS FOLDER
   docs/                   the illustrated user guide (PDF) in three print formats, build notes, pictures
   firmware/               how to flash and check the release .bin
   src/                    the firmware source code
-  tools/                  script that makes the release .bin from a build; art/ makes sprites, icons and fonts
+  tools/                  script that makes the release .bin from a build; art/ makes sprites, icons and fonts;
+                          guide/ makes the user guide PDFs
   licenses/, LICENSE, THIRD_PARTY_NOTICES.md   licence information
   CHANGELOG.md, RELEASE_NOTES.md               what is in this release
 
 
 THE USER GUIDE IN THREE PRINT FORMATS (docs folder)
 ----------------------------------------------------
-  SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide.pdf                          normal pages, US Letter
-  SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide_BOOKLET_flip-long-edge.pdf    booklet, print double-sided, "flip on long edge"
-  SKIrf_WARDRIVER_C5_CYD_Beta_1_User_Guide_BOOKLET_flip-short-edge.pdf   booklet, print double-sided, "flip on short edge"
+  SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide.pdf                          normal pages, US Letter
+  SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide_BOOKLET_flip-long-edge.pdf    booklet, print double-sided, "flip on long edge"
+  SKIrf_WARDRIVER_C5_CYD_Beta_2_User_Guide_BOOKLET_flip-short-edge.pdf   booklet, print double-sided, "flip on short edge"
   For a booklet: print the file at 100% (actual size) on US Letter, landscape, double-sided with the setting in
   the file name, then fold the stack in half and staple along the fold.
   (If the back of every sheet comes out upside down, use the other booklet file.)
@@ -60,7 +65,8 @@ THE USER GUIDE IN THREE PRINT FORMATS (docs folder)
 
 GOOD TO KNOW (THIS IS A BETA)
 -----------------------------
-  * This is a beta (updated build of 20 Oct 2026). Expect rough edges.
+  * This is a beta (Beta 2, 24 Nov 2026). Expect rough edges.
+  * Coming from Beta 1? The APP-ONLY file written at 0x10000 keeps your settings (help/2_FLASHING.txt).
   * A run only scans while the GPS has a fix. Outdoors with a clear view of the sky, the first fix can take a few
     minutes; the screen says WAITING FOR A GPS FIX until then.
   * The web portal's hotspot SKIrf_WARDRIVER has no password and is up for 60 seconds at each start (longer while
@@ -69,6 +75,7 @@ GOOD TO KNOW (THIS IS A BETA)
     Settings > GPS pins. Flashing resets the pins.
   * Sound needs a small PASSIVE buzzer or piezo on IO26 and GND. Without one the board is silent.
   * The board is updated over USB.
+  * Cluster runs use Wi-Fi channel 6. Starting a run closes the web portal's hotspot. Start the Core first.
 
 
 USE IT RESPONSIBLY

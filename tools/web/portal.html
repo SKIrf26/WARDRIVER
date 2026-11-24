@@ -76,7 +76,7 @@ h2{margin:16px 2px 10px;display:flex;align-items:center;justify-content:space-be
 .st{margin-left:auto;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;display:flex;align-items:center;gap:6px;color:var(--mute)}
 label{display:block;margin:14px 0 6px}
 input[type=text],input[type=password]{width:100%;border:0;border-radius:12px;background:var(--bg);padding:13px 14px;font-size:16px;outline:2px solid transparent;transition:outline-color .15s}
-input:focus{outline-color:var(--acc)}
+input:focus{outline-color:var(--acc)}select{width:100%;border:0;border-radius:12px;background:var(--bg);padding:11px 10px;font-size:15px;color:inherit;font:inherit}
 input::placeholder{color:var(--dim)}
 .btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;border-radius:12px;padding:14px;margin-top:14px;font-weight:700;font-size:15px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;background:var(--card2);color:var(--text);text-decoration:none}
 .btn.pri{background:var(--acc);color:var(--accText)}
@@ -126,7 +126,7 @@ footer{margin:18px 0 0;text-align:center;font-size:12px;color:var(--dim);letter-
 <div class="wrap">
 <header>
   <img src="/logo.png" alt="">
-  <div class="brand"><b>WARDRIVER</b><span>SKIrf &middot; <span id="ver">Beta 1</span></span></div>
+  <div class="brand"><b>WARDRIVER</b><span>SKIrf &middot; <span id="ver">Beta 2</span></span></div>
   <div class="pill" id="hot"><i class="dot on"></i><span>HOTSPOT</span></div>
 </header>
 
@@ -182,6 +182,23 @@ footer{margin:18px 0 0;text-align:center;font-size:12px;color:var(--dim);letter-
 </section>
 
 <section id="set">
+<form class="card" data-api="/api/mesh" id="meshForm">
+<h3>Cluster <span class="st" id="sMesh"></span></h3>
+<p>Solo is the normal wardriver. A <b>Core</b> logs what Piglet nodes (or other units set to Node) send it, with its own GPS. A <b>Node</b> scans and sends to a Core. Both talk on Wi-Fi channel 6 and stay off the hotspot. Change takes effect on the next run.</p>
+<div class="seg" id="mRole"><button type="button" data-v="solo">Solo</button><button type="button" data-v="core">Core</button><button type="button" data-v="node">Node</button></div>
+<input type="hidden" name="role" id="mRoleV" value="solo">
+<div id="mCore" hidden>
+<label class="cap" style="display:block;margin-top:14px">Nodes scan</label>
+<div class="seg" id="mDef"><button type="button" data-v="both">Both</button><button type="button" data-v="wifi">Wi-Fi</button><button type="button" data-v="ble">BLE</button></div>
+<input type="hidden" name="def" id="mDefV" value="both">
+<label class="cap" style="display:block;margin-top:14px">Known nodes</label>
+<div id="mNodes"></div>
+<label class="cap" for="mAdd" style="display:block;margin-top:14px">Add a node by MAC</label>
+<input type="text" id="mAdd" name="add" placeholder="A1B2C3D4E5F6" autocomplete="off" autocapitalize="characters" spellcheck="false">
+</div>
+<p id="mNote"></p>
+<button class="btn">Save</button>
+</form>
   <form class="card" data-api="/api/wifi">
     <h3>Home Wi-Fi <span class="st" id="sWifi"></span></h3>
     <p>Used only for uploads. 2.4 GHz or 5 GHz, with internet access.</p>
@@ -307,6 +324,13 @@ function render(){
     const tg=(k,v)=>v?`<span class="tag ${v=='OK'?'ok':v=='SKIP'?'skip':'bad'}" title="${esc(v)}">${k} ${v=='OK'||v=='SKIP'?v:'FAIL'}</span>`:'';
     $('#rep').innerHTML=(S.last.note?`<div><span class="f" style="color:var(--warn);white-space:normal">${esc(S.last.note)}</span></div>`:'')+
       S.last.items.map(i=>{const bad=[['WiGLE',i.wigle],['WDGWars',i.wdg]].filter(x=>x[1]&&x[1]!='OK'&&x[1]!='SKIP');return`<div style="flex-wrap:wrap"><span class="f">${esc(info(i.f).t)}</span>${tg('WiGLE',i.wigle)}${tg('WDG',i.wdg)}${bad.map(x=>`<span style="flex-basis:100%;font-size:13px;color:var(--bad)">${x[0]}: ${esc(x[1])}</span>`).join('')}</div>`}).join('')}
+      const M=S.mesh||{role:'solo',def:'both',nodes:[]};
+      $('#sMesh').innerHTML='<i class="dot '+(M.role=='solo'?'':'on')+'"></i>'+({solo:'solo',core:'core',node:'node'}[M.role]||'solo');
+      if(!meshDirty){mSet('#mRole','#mRoleV',M.role);mSet('#mDef','#mDefV',M.def);
+      const key=JSON.stringify(M.nodes);if(key!=mKey){mKey=key;$('#mNodes').innerHTML=M.nodes.length?M.nodes.map(n=>{const m=n.m.replace(/(..)(?=.)/g,'$1:');return`<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><span class="f" style="flex:1;font-variant-numeric:tabular-nums">${m}</span><select name="n.${n.m}" style="width:46%"><option value="3"${n.r==3?' selected':''}>Default</option><option value="0"${n.r==0?' selected':''}>Both</option><option value="1"${n.r==1?' selected':''}>Wi-Fi</option><option value="2"${n.r==2?' selected':''}>BLE</option><option value="9">Remove</option></select></div>`}).join(''):'<p>No nodes yet. They appear here after they join a run, or add one by MAC below.</p>'}
+      $('#mCore').hidden=M.role!='core'}
+      const ma=$('#mAdd');if(!ma.dataset.dirty&&document.activeElement!=ma)ma.value='';
+      $('#mNote').textContent=M.role=='core'?'The Core needs a GPS fix to log. Nodes need no GPS and log nothing themselves.':M.role=='node'?'A Node waits for a Core, then scans and forwards. It needs no GPS and saves no log.':'';
   $('#foot').textContent=location.host;upCheck();
 }
 async function load(first){
@@ -339,6 +363,12 @@ $('#upGo').onclick=async()=>{
   }catch(e){toast(e.message,1)}};
 $('#bye').onclick=async e=>{e.preventDefault();try{await fetch('/return')}catch(x){}
   sheet('<h3>All set</h3><p>The hotspot is closing and the board is back on its Home screen. You can close this page.</p>',1)};
+  let meshDirty=false,mKey='';
+  function mSet(id,hid,v){$(hid).value=v;$$(id+' button').forEach(x=>x.classList.toggle('on',x.dataset.v==v))}
+  function mSeg(id,hid,cb){$$(id+' button').forEach(b=>b.onclick=()=>{meshDirty=true;mSet(id,hid,b.dataset.v);cb&&cb()})}
+  mSeg('#mRole','#mRoleV',()=>{$('#mCore').hidden=$('#mRoleV').value!='core'});mSeg('#mDef','#mDefV');
+  $('#mNodes').addEventListener('change',()=>meshDirty=true);$('#mAdd').addEventListener('input',()=>meshDirty=true);
+  $('#meshForm').addEventListener('submit',()=>setTimeout(()=>{meshDirty=false;mKey=''},0));
 load(true);setInterval(load,8000);
 </script>
 </body>

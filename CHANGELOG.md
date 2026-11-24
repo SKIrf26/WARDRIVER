@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [Beta 2] - 2026-11-24
+
+### Added
+- Cluster mode: each board can be **Solo** (the normal wardriver, the default), **Core** or **Node**. A Core does not scan: it collects what its Nodes send and logs it in one WiGLE CSV with its own GPS (rows arriving without a fix are dropped and counted), through the same unique table and Pro RSSI windows as its own scans would use. A Node scans its share of the channels (2.4 and 5 GHz) and Bluetooth as the Core asks, sends each find to the Core, needs no GPS and writes no log; it waits until a Core answers.
+- The cluster speaks the ESP-NOW "JCMK" mesh that Piglet nodes use (Wi-Fi channel 6; core request / reply, heartbeat, Wi-Fi and BLE rows, config; the 40-entry 2.4 + 5 GHz channel table shared between Nodes the way Piglet shares it), so a CYD Core runs Piglet nodes and a CYD Node joins a Piglet Core. Written from Piglet's published protocol description (`src/SKIrf_WARDRIVER_C5_CYD/skirf_mesh.h`).
+- Settings > Cluster role: Unit role (Solo / Core / Node), Nodes scan (Both / Wi-Fi / BLE, set on the Core) and Cluster status (nodes joined, seconds since heard, Wi-Fi / BLE rows per node, rows logged and dropped; on a Node: linked Core, job, rows sent, queued and lost).
+- Web portal, Setup tab: Cluster card with the role, the default node job, the known nodes with a job each (Default / Both / Wi-Fi / BLE / Remove) and Add a node by MAC. `/api/status` reports the cluster and `POST /api/mesh` saves it.
+- Run screen status for clusters: CORE: WAITING FOR NODES, CORE: N NODES, SEARCHING FOR CORE, NODE: LINKED / SCAN WI-FI / SCAN BLE, CLUSTER RADIO FAILED. A Node's Run report says how many rows it sent to the Core. "Cluster:" lines on the Serial Monitor.
+- Release files: an APP-ONLY image (`..._APP-ONLY_0x10000.bin`) that updates a board and keeps its saved settings; `tools/make_release_bin.py` writes it.
+- `tools/guide/`: the scripts that make the user guide PDFs and the portal pictures.
+
+### Changed
+- Version Beta 2 (0.2.0-beta.2) on the boot screen, in the portal and in every CSV header.
+- A Core does not start the Bluetooth stack (it never scans), which leaves its RAM for the card and the cluster.
+- User guide, help files and README updated for Beta 2 and the cluster.
+
+## [Beta 1 update] - 2026-10-31
+
 ### Added
 - SKIrf Wardriver for Android 1.0 Beta 1 (`android/`): a phone-only wardriver with the board's look. Wi-Fi (with stale-result filtering and Android scan-throttle detection), Bluetooth LE, classic Bluetooth and cell towers (GSM, WCDMA, LTE, 5G NR); WiGLE CSV 1.6 logs with the board's row format; foreground service with a Stop button; Drive, Map (dark OpenStreetMap tiles, route and finds), GPS (sky plot, signal bars), Logs (WiGLE / WDGWars stats, upload, share, save to Downloads) and Settings screens; auto-upload after a run; crash reports. Plain Java, no libraries, built without Gradle (`android/build.sh`).
 - The web flasher has an Android section with the APK download and its SHA-256.

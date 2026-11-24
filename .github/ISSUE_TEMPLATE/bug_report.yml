@@ -11,7 +11,7 @@ body:
     attributes:
       label: Release
       description: Shown in small text under the logo on the boot screen.
-      placeholder: Beta 1
+      placeholder: Beta 2
     validations:
       required: true
   - type: dropdown

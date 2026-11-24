@@ -96,7 +96,17 @@ I. No sound
    The board has no speaker. Fit a PASSIVE buzzer or piezo: + to IO26, - to GND. An active buzzer plays one fixed
    pitch.
 
-J. Reset everything
+J. Cluster: a Node never joins, or the Core logs nothing
+   - Start the Core FIRST and check its role really is Core (Settings > Cluster role). Roles take effect at the next run.
+   - A Node shows SEARCHING FOR CORE until the Core answers. For a first test keep the units a few metres apart.
+   - A Piglet Core must be on its default cluster channel 6.
+   - The Core logs only with a GPS fix: CORE NO GPS / rows "dropped (no fix)" on Cluster status mean its antenna
+     needs a clearer view. Nodes need no GPS.
+   - Starting a run closes the web portal: the cluster needs the radio on channel 6.
+   - CLUSTER RADIO FAILED on the run screen: stop and start the run again; if it repeats, restart the board.
+   - Both ends print "Cluster:" lines on the Serial Monitor (115200 baud). Send both in a bug report.
+
+K. Reset everything
    Flash the .bin again (help/2_FLASHING.txt): this resets the settings saved in the board. Files on the microSD card
    are not touched; delete them from the Logs screen or the web portal if you want a clean card.
 
