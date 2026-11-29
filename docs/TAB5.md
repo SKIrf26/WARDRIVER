@@ -1,6 +1,6 @@
 # SKIrf Wardriver on the M5Stack Tab5
 
-`src/SKIrf_WARDRIVER_TAB5/` is a port of the NM-CYD-C5 firmware to the M5Stack Tab5. Every screen, the WiGLE 1.6 CSV writer, the uploads, the web portal and Pro mode come across unchanged.
+`src/SKIrf_WARDRIVER_TAB5/` is a port of the NM-CYD-C5 firmware to the M5Stack Tab5, kept level with the CYD build (currently **Beta 2, 0.2.0-beta.2**). Every screen, the WiGLE 1.6 CSV writer, the uploads, the web portal, Pro mode and **cluster mode (Core / Node / Solo)** come across.
 
 ## Why the Tab5 needs a second radio for 5 GHz
 
@@ -45,6 +45,16 @@ Check the Ext.Port silkscreen on your Tab5 before you wire it. If you use other 
 
 The right-hand panel on the Tab5 shows **5 GHz C5: LINK** once the C5 answers. It shows **NO C5** if nothing has answered since boot, and **LOST** if the C5 stopped answering. Runs still work with no C5, on 2.4 GHz and BLE only. If the C6's Wi-Fi fails three sweeps in a row, the C5 takes over both bands.
 
+## Cluster mode (Core / Node) on the Tab5
+
+Cluster mode works the same as on the CYD: Settings > Cluster role, or the Cluster card in the portal's Setup tab. It is compatible with CYD units and Piglet nodes and Cores, using ESP-NOW on channel 6.
+
+**Cluster mode needs the C5 on the link.** Espressif's ESP32-P4 libraries do not include ESP-NOW, and the Tab5's C6 firmware only passes Wi-Fi and Bluetooth through to the P4. So the Tab5 sends cluster frames to the C5, and the C5 handles the ESP-NOW (`SKIrf_EspNowBridge.h`, with `skirf_mesh.h` unchanged from the CYD build). The C5 needs **C5 RADIO firmware 1.1 or newer**. With no C5 attached, a Core or Node run shows CLUSTER RADIO FAILED.
+
+- **Tab5 as Core** (the best fit: big screen, GPS on PORT.A): the Tab5 does no scanning of its own. It logs what the nodes send, stamped with its own GPS fix. The C5 stays on channel 6 the whole time.
+- **Tab5 as Node:** the C6 sweeps 2.4 GHz and the C5 sweeps 5 GHz. Between sweeps the C5 goes back to channel 6, and the Tab5 forwards its share of the channels to the Core.
+- **The MAC other units see is the C5's MAC**, not the Tab5's. To add the Tab5 to a Core's node list, use the MAC shown on the Tab5's Cluster screen (Settings > Cluster role > Cluster status). The side panel shows the cluster role and how many nodes have joined, or whether the Tab5 has linked to a Core.
+
 ## Building
 
 ### Tab5 firmware (`src/SKIrf_WARDRIVER_TAB5`)
@@ -64,6 +74,7 @@ The image is about 1.9 MB.
 ### C5 radio firmware (`src/SKIrf_C5_RADIO`)
 
 - Board: **ESP32C5 Dev Module** (esp32 3.3.x), PSRAM Enabled
+- Reflash it when the Tab5 firmware moves up. Firmware 1.1 adds the ESP-NOW bridge that cluster mode needs.
 - With `SKIRF_C5R_CYD_SCREEN 1` (the default), the CYD's screen shows the link status, and the build needs **LovyanGFX**. For a bare C5 board, set it to `0` and no extra library is needed.
 
 ```
@@ -82,14 +93,16 @@ arduino-cli compile --fqbn espressif:esp32:esp32c5:PSRAM=enabled src/SKIrf_C5_RA
 | GPS | GPS header, pins 4/5 | PORT.A, G53/G54 |
 | microSD | shared SPI with the display | Tab5 slot in SPI mode (SCK 43, MOSI 44, MISO 39, CS 42) |
 | Buzzer | GPIO 26 | Tab5 speaker (`M5.Speaker.tone`) |
+| Cluster (ESP-NOW) | C5 radio | ESP-NOW on the C5 sidecar, bridged over the link |
 | WiGLE header | `model=NM-CYD-C5` | `model=M5Stack-Tab5, board=ESP32-P4+C6+C5` |
 
 ## Status
 
-Both sketches compile cleanly against esp32 3.3.12, M5Unified/M5GFX (November 2026), TinyGPSPlus 1.1 and ArduinoJson 7. They have not yet been run on hardware. Things to check on the first run:
+Both sketches compile cleanly against esp32 3.3.12, M5Unified/M5GFX (November 2026), TinyGPSPlus 1.1 and ArduinoJson 7 (the Tab5 build is Beta 2, the C5 RADIO build is 1.1). They have not yet been run on hardware. Things to check on the first run:
 
 1. The Serial Monitor shows `=== READY ===`, and the UI fills the left 960x720 of the screen.
 2. A tap lands where you touch. If touch is mirrored, report the Tab5 revision (GT911 or ST7123 touch).
 3. The GPS panel goes from NO DATA to SEARCH within a few seconds of boot.
 4. The 5 GHz row reads LINK with the C5 wired and powered.
 5. On a run, the Serial Monitor prints `Sweep N: 2.4=… 5=… BLE=…` with non-zero 5 GHz counts.
+6. Cluster: with the Tab5 set to Core and a CYD set to Node, the Serial Monitor prints `Cluster: ESP-NOW on the C5, MAC …`. The Tab5's side panel then reads `CORE  1 node`, and the CYD's rows appear in the Tab5's log.

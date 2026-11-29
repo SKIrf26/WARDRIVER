@@ -1,6 +1,6 @@
 /*
  * ============================================================
- *  SKIrf WARDRIVER  -  M5Stack Tab5  -  Beta 1 (port of the NM-CYD-C5 build)
+ *  SKIrf WARDRIVER  -  M5Stack Tab5  -  Beta 2 (port of the NM-CYD-C5 build)
  * ============================================================
  *  Copyright (C) 2026 SKIrf Labs.
  *  This program is free software: you can redistribute it and/or modify it
@@ -48,6 +48,8 @@
 // Tab5: M5Unified / M5GFX. The UI draws into a 320x240 canvas shown at 3x.
 #include "SKIrf_Tab5_Display.h"
 #include "SKIrf_C5Link.h"
+#include "SKIrf_EspNowBridge.h"  // Tab5: ESP-NOW for the cluster runs on the C5 (the P4 has none)
+#include "skirf_mesh.h"       // Core / Node / Solo cluster over ESP-NOW (Piglet-compatible)
 #include <SPI.h>
 #include <SD.h>
 #include <LittleFS.h>
@@ -63,8 +65,8 @@
 #include "SKIrf_Web.h"     // web portal page, fonts and logo (tools/web/make_web_assets.py)   // Saira Semi Condensed smooth fonts (SIL OFL 1.1)
 
 // ---------------- USER CONFIG ----------------
-#define SKIRF_VERSION      "Beta 1"          // shown on the boot screen
-#define SKIRF_APP_RELEASE  "0.1.0-beta.1"    // written into every WiGLE CSV header
+#define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
+#define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
 // red as blue, flip this ONE switch to 0 and all themes come out right.
@@ -86,7 +88,7 @@
 // ---------- Pins and types ----------
 // Types first so Arduino's auto-prototyper can emit waitForTap() etc.
 struct CalPoint { int rawX, rawY; };
-enum Screen { HOME_SCREEN, WARDRIVING_SCREEN, WD_MODE_SCREEN, GPS_SCREEN, SETTINGS_SCREEN, BRIGHTNESS_SCREEN, ORIENTATION_SCREEN, UI_COLOR_SCREEN, FILES_SCREEN, WIFI_SCREEN, WIFI_SCAN_SCREEN, WIFI_PASS_SCREEN, DISCLAIMER_SCREEN, GPS_PINS_SCREEN, GAME_STATS_SCREEN, PRO_SCREEN, PRO_SESSION_SCREEN, SUMMARY_SCREEN, STORAGE_SCREEN };
+enum Screen { HOME_SCREEN, WARDRIVING_SCREEN, WD_MODE_SCREEN, GPS_SCREEN, SETTINGS_SCREEN, BRIGHTNESS_SCREEN, ORIENTATION_SCREEN, UI_COLOR_SCREEN, FILES_SCREEN, WIFI_SCREEN, WIFI_SCAN_SCREEN, WIFI_PASS_SCREEN, DISCLAIMER_SCREEN, GPS_PINS_SCREEN, GAME_STATS_SCREEN, PRO_SCREEN, PRO_SESSION_SCREEN, SUMMARY_SCREEN, STORAGE_SCREEN, UNIT_SCREEN, CLUSTER_SCREEN };
 enum WdTransport { WD_XPORT_CAR = 0, WD_XPORT_MOTO = 1, WD_XPORT_WALK = 2 };
 struct Rect { int x, y, w, h; };
 struct StorageGeom { Rect card, flash, mode[3], test, move; int modeLabelX, modeLabelY, hintCx, hintY; };
@@ -249,6 +251,37 @@ int calXMin = 200, calXMax = 3900;
 int calYMin = 200, calYMax = 3900;
 bool calLoaded = false;
 Preferences calPrefs;
+
+// ---- cluster role (Solo / Core / Node), saved apart from the other settings ----
+uint8_t unitRole = UNIT_SOLO;
+bool meshFailed = false;            // the cluster radio would not start this run
+uint32_t meshCoreDropNoGps = 0;     // rows from nodes that arrived while this Core had no GPS fix
+
+void meshLoadPrefs() {
+  Preferences mp;
+  if (!mp.begin("skirf_mesh", false)) return;
+  uint8_t u = mp.getUChar("unit", UNIT_SOLO);
+  unitRole = (u <= UNIT_NODE) ? u : UNIT_SOLO;
+  uint8_t d = mp.getUChar("def", NR_BOTH);
+  meshDefRole = (d <= NR_BLE) ? d : NR_BOTH;
+  meshRosterN = 0;
+  size_t len = mp.getBytesLength("roster");
+  if (len && len % sizeof(MeshRosterEntry) == 0 && len / sizeof(MeshRosterEntry) <= MESH_ROSTER_N) {
+    mp.getBytes("roster", meshRoster, len);
+    meshRosterN = (uint8_t)(len / sizeof(MeshRosterEntry));
+  }
+  mp.end();
+}
+
+void meshSavePrefs() {
+  Preferences mp;
+  if (!mp.begin("skirf_mesh", false)) return;
+  mp.putUChar("unit", unitRole);
+  mp.putUChar("def", meshDefRole);
+  if (meshRosterN) mp.putBytes("roster", meshRoster, meshRosterN * sizeof(MeshRosterEntry));
+  else mp.remove("roster");
+  mp.end();
+}
 int calRotation = 0;
 
 double gpsLat = 0.0, gpsLng = 0.0, gpsAlt = 0.0;
@@ -2178,6 +2211,7 @@ static void wdTakeAp(const uint8_t* bssid, const char* ssid, wifi_auth_mode_t au
   {
     bool is5 = channelIs5GHz(ch);
     if (!proChanOk(ch)) return;
+    if (unitRole == UNIT_NODE && !meshForwardChan(ch)) return;   // another node covers this channel
     if (!proAcceptRssi(rssi, false)) return;
     if (proMode && proSkipOpen && auth == WIFI_AUTH_OPEN) return;
     if (is5) seen5++; else seen24++;
@@ -2185,7 +2219,8 @@ static void wdTakeAp(const uint8_t* bssid, const char* ssid, wifi_auth_mode_t au
              bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
     int s = wdObserve(mac, is5 ? 2 : 1, rssi);
     if (s == 2) return;
-    logWigleRow(mac, ssid, wigleAuthStr(auth), ch, rssi, "WIFI");
+    if (unitRole == UNIT_NODE) meshNodePushWifi(bssid, ssid, auth, ch, rssi);   // the Core logs it with its GPS
+    else logWigleRow(mac, ssid, wigleAuthStr(auth), ch, rssi, "WIFI");
     if (s == 0) {
       if (is5) { sessionWifi5Total++; sweepNew5++; } else { sessionWifi24Total++; sweepNew24++; }
       sessionWifiTotal++;
@@ -2220,6 +2255,7 @@ void wdHarvestWifi() {
     wdC5Rows += n;
     wdC5Scanning = false;
   }
+  if (unitRole == UNIT_NODE) meshReturnHome();   // back on the cluster channel
   wardriveWifi24Count = seen24;
   wardriveWifi5Count = seen5;
   wardriveWifiCount = seen24 + seen5;
@@ -2276,7 +2312,10 @@ void wdHarvestBle() {
         String md = d.getManufacturerData();
         if (md.length() >= 2) mfgr = (uint8_t)md[0] | ((uint8_t)md[1] << 8);
       }
-      logWigleRow(addr.c_str(), name.c_str(), "Misc [LE]", 0, rssi, "BLE", mfgr);
+      if (unitRole == UNIT_NODE) {
+        uint8_t bda[6];
+        if (meshParseMac(addr.c_str(), bda)) meshNodePushBle(bda, name.c_str(), (uint8_t)d.getAddressType(), rssi, mfgr);
+      } else logWigleRow(addr.c_str(), name.c_str(), "Misc [LE]", 0, rssi, "BLE", mfgr);
       if (s == 0) {
         sessionBleTotal++;
         sweepNewBle++;
@@ -2289,6 +2328,71 @@ void wdHarvestBle() {
   }
   pBLEScan->clearResults();
   wardriveBleCount = seen;
+}
+
+// ---------- Cluster: Core side ----------
+// A Core does not scan. It logs what its nodes send, stamped with its own GPS fix and clock.
+static bool coreCanLog() {
+  return gpsValid && gps.date.isValid() && gps.date.year() >= 2020 && proGpsAccOk();
+}
+
+void coreDrain() {
+  static unsigned long lastFlush = 0, lastTick = 0;
+  bool can = coreCanLog();
+  if (wdWaitingGps == can) {                // flag flips: refresh the status line
+    wdWaitingGps = !can;
+    if (currentScreen == WARDRIVING_SCREEN) updateWardrivingScreen();
+  }
+  int newRows = 0, got = 0;
+  MeshWifiRow w;
+  for (int budget = 48; budget > 0 && meshPopWifi(w); budget--) {
+    if (!can) { meshCoreDropNoGps++; continue; }
+    int ch = w.ch, rssi = w.rssi;
+    if (!proChanOk(ch) || !proAcceptRssi(rssi, false)) continue;
+    wifi_auth_mode_t am = meshAuthToWifi(w.auth);
+    if (proMode && proSkipOpen && am == WIFI_AUTH_OPEN) continue;
+    char mac[18]; meshMacStr(w.bssid, mac);
+    bool is5 = channelIs5GHz(ch);
+    got++;
+    int s = wdObserve(mac, is5 ? 2 : 1, rssi);
+    if (s == 2) continue;
+    logWigleRow(mac, w.ssid, wigleAuthStr(am), ch, rssi, "WIFI");
+    if (s == 0) {
+      if (is5) { sessionWifi5Total++; sweepNew5++; } else { sessionWifi24Total++; sweepNew24++; }
+      sessionWifiTotal++;
+      newRows++;
+      proPushHit(w.ssid[0] ? w.ssid : mac, rssi, 'W');
+      scopeAddBlip(mac, rssi, is5 ? 2 : 1);
+      if (rssi > wdBestRssi) { wdBestRssi = rssi; strncpy(wdBestName, w.ssid[0] ? w.ssid : mac, sizeof(wdBestName) - 1); }
+    }
+    if (rssi < proRssiSeenMin) proRssiSeenMin = rssi;
+    if (rssi > proRssiSeenMax) proRssiSeenMax = rssi;
+  }
+  MeshBleRow b;
+  for (int budget = 16; budget > 0 && meshPopBle(b); budget--) {
+    if (!can) { meshCoreDropNoGps++; continue; }
+    int rssi = b.rssi;
+    if (!proAcceptRssi(rssi, true)) continue;
+    char addr[18]; meshMacStr(b.bda, addr);
+    for (char* p = addr; *p; p++) if (*p >= 'A' && *p <= 'F') *p += 32;
+    got++;
+    int s = wdObserve(addr, 3, rssi);
+    if (s == 2) continue;
+    logWigleRow(addr, b.name, "Misc [LE]", 0, rssi, "BLE", b.mfgr ? (int)b.mfgr : -1);
+    if (s == 0) {
+      sessionBleTotal++; sweepNewBle++; newRows++;
+      proPushHit(b.name[0] ? b.name : addr, rssi, 'B');
+      scopeAddBlip(addr, rssi, 3);
+    }
+    if (rssi < proRssiSeenMin) proRssiSeenMin = rssi;
+    if (rssi > proRssiSeenMax) proRssiSeenMax = rssi;
+  }
+  if (got) { wardriveWifi24Count = got; wardriveBleCount = 0; }
+  unsigned long now = millis();
+  static unsigned long lastUi = 0;
+  if ((got || newRows) && currentScreen == WARDRIVING_SCREEN && now - lastUi > 600) { lastUi = now; updateWardrivingScreen(); }   // live counts without leaving the page
+  if (newRows && now - lastTick > 1500) { lastTick = now; M5.Speaker.tone(3200, 8); }
+  if (wdLogLen && now - lastFlush > 4000) { lastFlush = now; wdLogFlush(); }
 }
 
 // ---------- Session control ----------
@@ -2311,11 +2415,13 @@ void startWardriving() {
            gps.time.hour(), gps.time.minute(), gps.time.second());
   String fn = String(base) + ".csv";
   for (int n = 2; n < 100 && logFs().exists(fn); n++) fn = String(base) + "_" + String(n) + ".csv";
-  wardriveFile = fn;
+  wardriveFile = (unitRole == UNIT_NODE) ? String("") : fn;   // a Node saves nothing: its Core does
 
   // Create the log (with its header) before the radios start: the card is set up while
   // internal memory is still free, and a card problem shows at once.
-  if (wdLogBegin())
+  if (unitRole == UNIT_NODE)
+    Serial.println("Node: nothing is logged here, results go to the Core");
+  else if (wdLogBegin())
     Serial.printf("Wardrive started: %s (%s)\n", wardriveFile.c_str(), logUseLittleFS ? "LittleFS" : "SD");
   else
     Serial.println("CSV not created - UI will still show live counts");
@@ -2324,7 +2430,7 @@ void startWardriving() {
   // with Wi-Fi already running it could fail to start, leaving the run with 0 Bluetooth.
   wdBleFailed = false; wdBleStartFails = 0; wdBleRecoverTried = false; wdBleErr = "";
   wdWifiFailed = false; wdWifiStartFails = 0; wdWifiErr = "";
-  if (pBLEScan == nullptr) {
+  if (pBLEScan == nullptr && unitRole != UNIT_CORE) {   // a Core never scans Bluetooth: keep its RAM
     if (BLEDevice::init("")) pBLEScan = BLEDevice::getScan();
     else {
       wdBleFailed = true;
@@ -2342,6 +2448,11 @@ void startWardriving() {
 #endif
   esp_wifi_set_country_code(SKIRF_WIFI_COUNTRY, false);
 
+  meshFailed = false; meshCoreDropNoGps = 0;
+  if (unitRole != UNIT_SOLO) {                // Core or Node: bring up the cluster radio (ESP-NOW, channel 6)
+    meshFailed = !meshBegin(unitRole);
+    if (meshFailed) Serial.println("Cluster radio did not start");
+  }
 
   wardriveActive = true;
   sessionWifiTotal = sessionWifi24Total = sessionWifi5Total = sessionBleTotal = 0;
@@ -2377,12 +2488,16 @@ void stopWardriving() {
   scanPhase = 0;
   wardriveActive = false;
   // radios off first: their memory is what the card needs for the final write
+  meshEnd();
   if (!homeWifiConnected) WiFi.mode(WIFI_OFF);
   bleShutdown();
   wdLogFinish();
   {   // where did this run's log end up? (shown on the run report)
     String shortName = wardriveFile; if (shortName.startsWith("/")) shortName = shortName.substring(1);
-    if (rowsLogged == 0) {
+    if (unitRole == UNIT_NODE) {
+      wdLogSummary = String("Node: sent ") + String((unsigned long)(meshNodeSentWifi + meshNodeSentBle)) + " rows to the Core";
+      wdLogSummaryCol = (meshNodeSentWifi + meshNodeSentBle) ? C_OK : C_WARN;
+    } else if (rowsLogged == 0) {
       tft.waitDMA(); tft.endWrite();
       if (wardriveFile.length() && logFs().exists(wardriveFile)) logFs().remove(wardriveFile);   // header only: nothing to upload
       wdLogSummary = gpsValid ? "No log: nothing was found" : "No log: the GPS had no fix";
@@ -2402,8 +2517,10 @@ void stopWardriving() {
              (unsigned)wdLogLen, wdLogSummary.c_str(), wdLogLastErr.length() ? wdLogLastErr.c_str() : "no errors");
     wdLastRunLine = String(jl); wdLastRunLine.trim();
     tft.waitDMA(); tft.endWrite();
-    File jf = logFs().open("/SKIrf_runlog.txt", FILE_APPEND);
-    if (jf) { jf.print(jl); jf.close(); }
+    if (unitRole != UNIT_NODE) {
+      File jf = logFs().open("/SKIrf_runlog.txt", FILE_APPEND);
+      if (jf) { jf.print(jl); jf.close(); }
+    }
   }
 
   uint32_t total = sessionUnique();
@@ -2453,12 +2570,19 @@ void pumpWardriveScan() {
   unsigned long now = millis();
   bool doWifi = wdDoWifi && (!proMode || proWifiOn);
   bool doBle  = wdDoBle  && (!proMode || proBleOn);
+  if (unitRole == UNIT_CORE) return;                       // a Core never scans: it listens for its nodes (coreDrain)
+  if (unitRole != UNIT_SOLO && meshFailed) return;
+  if (unitRole == UNIT_NODE) {                             // the Core decides what this node scans
+    uint8_t nr = meshNodeRole();
+    if (nr == NR_BLE) doWifi = false;
+    if (nr == NR_WIFI) doBle = false;
+  }
 
   if (scanPhase == 0) {
     unsigned long period = wdSweepMs;
     if (proMode && proIntervalMs > 0) period = (unsigned long)proIntervalMs;
     if (wdSweepStartMs && now - wdSweepStartMs < period) return;
-    if (!proGpsAccOk()) {
+    if (unitRole == UNIT_NODE ? !meshNodeLinked() : !proGpsAccOk()) {
       // No logging without a usable fix — wait (radios idle) and say so
       if (!wdWaitingGps) {
         wdWaitingGps = true;
@@ -2726,7 +2850,7 @@ const char* settingsLabels[] = {
   "PRO MODE",
   "STORAGE"
 };
-const int settingsCount = 12;
+const int settingsCount = 13;
 
 // Grid geometry for settings icons (portrait & landscape)
 void settingsIconGeom(int &cols, int &rows, int &cellW, int &cellH,
@@ -3219,9 +3343,23 @@ void wdLayout(WdLayout &L) {
 const char* wdStatusText() {
   static char st[36];
   if (!wardriveActive) return "READY";
+  if (unitRole != UNIT_SOLO && meshFailed) return "CLUSTER RADIO FAILED";
+  if (unitRole == UNIT_NODE) {
+    if (!meshNodeLinked()) return "SEARCHING FOR CORE";
+    if (scanPhase == 1) return "NODE: SCAN WI-FI";
+    if (scanPhase == 3) return "NODE: SCAN BLE";
+    return "NODE: LINKED";
+  }
   if (wdLogFailed) return "LOG NOT SAVING";
   if (wdWifiFailed && wdDoWifi) { snprintf(st, sizeof(st), "WIFI OFF: %s", wdWifiErr.c_str()); return st; }
   if (wdBleFailed && wdDoBle) { snprintf(st, sizeof(st), "BT OFF: %s", wdBleErr.length() ? wdBleErr.c_str() : "not scanning"); return st; }
+  if (unitRole == UNIT_CORE) {
+    if (wdWaitingGps) return gpsValid ? "WAIT GPS SATS" : "WAITING FOR GPS";
+    int n = meshNodeCount();
+    if (!n) return "CORE: WAITING FOR NODES";
+    snprintf(st, sizeof(st), "CORE: %d NODE%s", n, n == 1 ? "" : "S");
+    return st;
+  }
   if (wdWaitingGps || !proGpsAccOk()) return gpsValid ? "WAIT GPS SATS" : "WAITING FOR GPS";
   if (scanPhase == 1) {
     int mode = (proMode && proChanMode != 0) ? proChanMode : wdChanFilter;
@@ -3234,6 +3372,8 @@ const char* wdStatusText() {
 
 uint16_t wdStatusColor() {
   if (!wardriveActive) return UI_MUTE;
+  if (unitRole != UNIT_SOLO && meshFailed) return C_BAD;
+  if (unitRole == UNIT_NODE) return meshNodeLinked() ? C_OK : C_WARN;
   if (wdLogFailed) return C_BAD;
   if ((wdBleFailed && wdDoBle) || (wdWifiFailed && wdDoWifi)) return C_WARN;
   if (wdWaitingGps || !proGpsAccOk()) return C_WARN;
@@ -4399,6 +4539,173 @@ void drawProScreen() {
   listHint("Tap a row to change it");
 }
 
+// ---------- Cluster role screens ----------
+DragState unitDrag = {};
+int unitScroll = 0;
+static const int unitRowCount = 3;
+static unsigned long clusterLastMs = 0;
+
+static const char* unitRoleName(uint8_t r) { return r == UNIT_CORE ? "Core" : (r == UNIT_NODE ? "Node" : "Solo"); }
+
+void unitRowText(int i, const char* &lab, char* val, size_t n) {
+  static const char* labs[3] = { "Unit role", "Nodes scan", "Cluster status" };
+  lab = labs[i];
+  if (i == 0) snprintf(val, n, "%s", unitRoleName(unitRole));
+  else if (i == 1) snprintf(val, n, "%s", unitRole == UNIT_CORE ? meshRoleName(meshDefRole) : "Core only");
+  else snprintf(val, n, "Open");
+}
+
+void unitPaintList() {
+  int top, bot, rowH; proGeom(top, bot, rowH);
+  listPaint(top, bot, rowH, unitRowCount, unitScroll, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+    const char* lab; char val[16];
+    unitRowText(i, lab, val, sizeof(val));
+    uint16_t bg = uiCardFill();
+    int rh = h - 6, cy = y + 3 + rh / 2;
+    g.fillRoundRect(x, y + 3, w, rh, rh / 2, bg);
+    g.setFont(F_S);
+    g.setTextDatum(ML_DATUM);
+    g.setTextColor(UI_TEXT, bg);
+    g.drawString(lab, x + 16, cy + 1);
+    g.setFont(F_M);
+    g.setTextDatum(MR_DATUM);
+    g.setTextColor((i == 1 && unitRole != UNIT_CORE) ? UI_MUTE : getAccent(), bg);
+    g.drawString(val, x + w - 16, cy + 1);
+  });
+}
+
+void drawUnitScreen() {
+  lanesStop();
+  tft.fillScreen(TFT_BLACK);
+  drawTitleBar("UNIT ROLE");
+  unitPaintList();
+  drawBackButton("BACK");
+  listHint(wardriveActive ? "Stop the run to change the role" : "Core collects, Node scans, Solo is alone");
+}
+
+void activateUnitRow(int i) {
+  beep(1, 25);
+  if (i == 0) {
+    if (wardriveActive) { drawUnitScreen(); return; }
+    unitRole = (uint8_t)((unitRole + 1) % 3);
+    meshSavePrefs();
+  } else if (i == 1) {
+    if (unitRole == UNIT_CORE && !wardriveActive) { meshDefRole = (uint8_t)((meshDefRole + 1) % 3); meshSavePrefs(); }
+  } else if (i == 2) {
+    currentScreen = CLUSTER_SCREEN;
+    drawClusterScreen();
+    return;
+  }
+  drawUnitScreen();
+}
+
+static void clusterLine(int &y, const char* s, uint16_t col, const lgfx::IFont* f, int step) {
+  tft.setFont(f);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(col, TFT_BLACK);
+  tft.drawString(s, 16, y);
+  y += step;
+}
+
+void clusterPaint() {
+  int w = tft.width(), h = tft.height();
+  int top = 54, bot = h - 48;
+  tft.fillRect(0, top, w, bot - top, TFT_BLACK);
+  int y = top + 8;
+  char b[64];
+  clusterLine(y, unitRole == UNIT_CORE ? "CORE" : (unitRole == UNIT_NODE ? "NODE" : "SOLO"), getAccent(), F_M, 26);
+  bool live = wardriveActive && meshOn;
+  if (unitRole == UNIT_SOLO) {
+    clusterLine(y, "This unit works on its own.", UI_MUTE, F_S, 20);
+    clusterLine(y, "Set it to Core or Node in", UI_MUTE, F_S, 18);
+    clusterLine(y, "Settings > Cluster role.", UI_MUTE, F_S, 18);
+    return;
+  }
+  if (c5.linked()) snprintf(b, sizeof(b), "ESP-NOW ch 6 on the C5  %s", c5.mac());
+  else snprintf(b, sizeof(b), "ESP-NOW needs the C5 on the link");
+  clusterLine(y, b, c5.linked() ? UI_MUTE : C_WARN, F_XS, 18);
+  if (unitRole == UNIT_CORE) {
+    if (!live) {
+      clusterLine(y, "Starts with the next run.", UI_TEXT, F_S, 22);
+      snprintf(b, sizeof(b), "Nodes scan: %s", meshRoleName(meshDefRole));
+      clusterLine(y, b, UI_MUTE, F_S, 22);
+      for (int i = 0; i < meshRosterN && y < bot - 18; i++) {
+        char m[18]; meshMacStr(meshRoster[i].mac, m);
+        snprintf(b, sizeof(b), "%s  %s", m + 9, meshRoleName(meshRoster[i].role));
+        clusterLine(y, b, UI_MUTE, F_XS, 17);
+      }
+      return;
+    }
+    snprintf(b, sizeof(b), "%d node%s joined", meshNodeCount(), meshNodeCount() == 1 ? "" : "s");
+    clusterLine(y, b, meshNodeCount() ? C_OK : C_WARN, F_S, 22);
+    if (meshNodeCount() <= 4) {
+      for (int i = 0; i < MESH_MAX_NODES && y < bot - 34; i++) {
+        if (!meshNodes[i].active) continue;
+        char m[18]; meshMacStr(meshNodes[i].mac, m);
+        snprintf(b, sizeof(b), "%s  %s", m + 9, meshRoleName(meshNodes[i].role));
+        clusterLine(y, b, UI_TEXT, F_XS, 16);
+        snprintf(b, sizeof(b), "  %lus ago  W%lu B%lu", (unsigned long)((millis() - meshNodes[i].lastMs) / 1000UL),
+                 (unsigned long)meshNodes[i].wifiRx, (unsigned long)meshNodes[i].bleRx);
+        clusterLine(y, b, UI_MUTE, F_XS, 18);
+      }
+    } else {   // many nodes: two columns, one short line each (green = heard in the last 15 s)
+      tft.setFont(F_XS);
+      tft.setTextDatum(TL_DATUM);
+      int k = 0;
+      for (int i = 0; i < MESH_MAX_NODES; i++) {
+        if (!meshNodes[i].active) continue;
+        char m[18]; meshMacStr(meshNodes[i].mac, m, false);
+        snprintf(b, sizeof(b), "%s W%lu B%lu", m + 6, (unsigned long)meshNodes[i].wifiRx, (unsigned long)meshNodes[i].bleRx);
+        tft.setTextColor((millis() - meshNodes[i].lastMs) < 15000UL ? C_OK : C_WARN, TFT_BLACK);
+        tft.drawString(b, 10 + (k % 2) * (w / 2 - 4), y + (k / 2) * 15);
+        k++;
+      }
+      y += ((k + 1) / 2) * 15 + 4;
+    }
+    y = bot - 34;
+    snprintf(b, sizeof(b), "Logged %lu  GPS %s", (unsigned long)rowsLogged, gpsValid ? "fix" : "none");
+    clusterLine(y, b, gpsValid ? C_OK : C_WARN, F_XS, 16);
+    if (meshCoreDropNoGps || meshDropped) {
+      snprintf(b, sizeof(b), "Dropped %lu (no fix) %lu (busy)", (unsigned long)meshCoreDropNoGps, (unsigned long)meshDropped);
+      clusterLine(y, b, UI_MUTE, F_XS, 16);
+    }
+    return;
+  }
+  // Node
+  if (!live) { clusterLine(y, "Starts with the next run.", UI_TEXT, F_S, 22); return; }
+  if (!meshNodeLinked()) {
+    clusterLine(y, "Searching for a Core...", C_WARN, F_S, 22);
+    clusterLine(y, "Start the Core first.", UI_MUTE, F_XS, 18);
+  } else {
+    char m[18]; meshMacStr(meshCoreMac, m);
+    clusterLine(y, "Linked to Core", C_OK, F_S, 22);
+    clusterLine(y, m, UI_TEXT, F_XS, 18);
+    snprintf(b, sizeof(b), "Scans: %s", meshRoleName(meshNodeRole()));
+    clusterLine(y, b, UI_TEXT, F_S, 22);
+    snprintf(b, sizeof(b), "Sent W%lu B%lu", (unsigned long)meshNodeSentWifi, (unsigned long)meshNodeSentBle);
+    clusterLine(y, b, UI_TEXT, F_S, 22);
+    snprintf(b, sizeof(b), "Queued %u  lost %lu", (unsigned)meshNodePending(), (unsigned long)meshNodeDropped);
+    clusterLine(y, b, UI_MUTE, F_XS, 18);
+  }
+}
+
+void drawClusterScreen() {
+  lanesStop();
+  tft.fillScreen(TFT_BLACK);
+  drawTitleBar("CLUSTER");
+  clusterPaint();
+  drawBackButton("BACK");
+  uiResetFont();
+  clusterLastMs = millis();
+}
+
+void clusterScreenTick() {
+  if (currentScreen != CLUSTER_SCREEN || millis() - clusterLastMs < 1000) return;
+  clusterLastMs = millis();
+  clusterPaint();
+  uiResetFont();
+}
+
 // ---------- Dispatcher (called every loop) ----------
 void scrollListsTouch(bool touching, int tx, int ty) {
   int top, bot, rowH, idx;
@@ -4432,6 +4739,11 @@ void scrollListsTouch(bool touching, int tx, int ty) {
     case GAME_STATS_SCREEN:
       statsGeom(top, bot, rowH);
       listDragTouch(statsDrag, touching, tx, ty, top, bot, rowH, statN, gameStatsScroll, statsPaintList);
+      break;
+    case UNIT_SCREEN:
+      proGeom(top, bot, rowH);
+      idx = listDragTouch(unitDrag, touching, tx, ty, top, bot, rowH, unitRowCount, unitScroll, unitPaintList);
+      if (idx >= 0) { activateUnitRow(idx); touchIgnoreUntilUp = true; }
       break;
     case PRO_SCREEN:
       proGeom(top, bot, rowH);
@@ -5142,6 +5454,7 @@ void activateSettingsItem(int i) {
   }
   else if (i == 8) { runCalibration(); }
   else if (i == 11) { currentScreen = STORAGE_SCREEN; drawStorageScreen(); }
+  else if (i == 12) { unitScroll = 0; currentScreen = UNIT_SCREEN; drawUnitScreen(); }
   else if (i == 9) {
     currentScreen = GAME_STATS_SCREEN;
     gameStatsScroll = 0;
@@ -5574,7 +5887,7 @@ static const SetRow SET_ROWS[] = {
   { "Display", -1, -1 },
   { "Brightness", 0, ICON_BRIGHTNESS }, { "Theme", 1, ICON_PALETTE }, { "Orientation", 2, ICON_ROTATE },
   { "Connections", -1, -1 },
-  { "Wi-Fi", 5, ICON_WIFI }, { "Web portal", 3, ICON_PORTAL }, { "GPS pins", 7, ICON_PIN },
+  { "Wi-Fi", 5, ICON_WIFI }, { "Web portal", 3, ICON_PORTAL }, { "Cluster role", 12, ICON_RADAR }, { "GPS pins", 7, ICON_PIN },
   { "Your data", -1, -1 },
   { "Logs", 4, ICON_FOLDER }, { "Storage", 11, ICON_FOLDER }, { "WDGWars stats", 9, ICON_TROPHY },
   { "Advanced", -1, -1 },
@@ -6685,6 +6998,14 @@ void handleApiStatus() {
   j += ",\"wifi\":{\"ssid\":" + jsonStr(homeSSID) + ",\"pass\":" + String(homePass.length() ? "true" : "false") + "}";
   j += ",\"wigle\":{\"name\":" + jsonStr(wigleApiName) + ",\"token\":" + String(wigleApiToken.length() ? "true" : "false") + "}";
   j += ",\"wdg\":{\"key\":" + String(wdgApiKey.length() >= 8 ? "true" : "false") + ",\"user\":" + jsonStr(wdgMeUser) + "}";
+  j += String(",\"mesh\":{\"role\":\"") + (unitRole == UNIT_CORE ? "core" : (unitRole == UNIT_NODE ? "node" : "solo")) +
+       "\",\"def\":\"" + meshRoleKey(meshDefRole) + "\",\"nodes\":[";
+  for (int i = 0; i < meshRosterN; i++) {
+    char hx[13]; meshMacStr(meshRoster[i].mac, hx, false);
+    if (i) j += ',';
+    j += String("{\"m\":\"") + hx + "\",\"r\":" + String(meshRoster[i].role) + "}";
+  }
+  j += "]}";
   j += ",\"last\":" + (upLastReport.length() ? upLastReport : String("null"));
   j += ",\"files\":[";
   for (int i = 0; i < n; i++) {
@@ -6694,6 +7015,32 @@ void handleApiStatus() {
   j += "]}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
+}
+
+void handleApiMesh() {
+  portalHit();
+  uint8_t mac[6], addMac[6];
+  bool haveAdd = server.hasArg("add") && server.arg("add").length();
+  if (haveAdd && !meshParseMac(server.arg("add").c_str(), addMac)) {
+    webJson(400, false, "That is not a MAC address (12 hex digits)");
+    return;
+  }
+  if (server.hasArg("role")) {
+    String r = server.arg("role");
+    unitRole = (r == "core") ? UNIT_CORE : (r == "node" ? UNIT_NODE : UNIT_SOLO);
+  }
+  if (server.hasArg("def")) { uint8_t d = meshRoleFromKey(server.arg("def")); if (d <= NR_BLE) meshDefRole = d; }
+  for (int i = 0; i < server.args(); i++) {
+    String k = server.argName(i);
+    if (!k.startsWith("n.") || !meshParseMac(k.c_str() + 2, mac)) continue;
+    int v = server.arg(i).toInt();
+    if (v == 9) meshRosterRemove(mac);
+    else if (v >= 0 && v <= NR_DEFAULT) meshRosterSet(mac, (uint8_t)v);
+  }
+  if (haveAdd) meshRosterSet(addMac, NR_DEFAULT);
+  meshRosterDirty = false;
+  meshSavePrefs();
+  webJson(200, true, unitRole == UNIT_CORE ? "Saved: this unit is a Core" : (unitRole == UNIT_NODE ? "Saved: this unit is a Node" : "Saved: this unit is Solo"));
 }
 
 void handleApiWifi() {
@@ -6842,6 +7189,7 @@ void portalServerStart() {
     server.on("/favicon.ico", handleFavicon);
     server.on("/api/status", handleApiStatus);
     server.on("/api/wifi", HTTP_POST, handleApiWifi);
+    server.on("/api/mesh", HTTP_POST, handleApiMesh);
     server.on("/api/wigle", HTTP_POST, handleApiWigle);
     server.on("/api/wdg", HTTP_POST, handleApiWdg);
     server.on("/api/delete", HTTP_POST, handleApiDelete);
@@ -7183,7 +7531,7 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   y += 52;
 
   // radios card
-  int cardH = 4 * 34 + 44;
+  int cardH = (unitRole != UNIT_SOLO ? 5 : 4) * 34 + 44;
   panelCard(g, x0, y, colW, cardH, "RADIOS", acc);
   int ry = y + 40, rx = x0 + 14, rw = colW - 28;
   const char* st24 = wdWifiFailed ? "FAILED" : (wdLocalScanning ? "SWEEP" : (wardriveActive ? "READY" : "IDLE"));
@@ -7196,6 +7544,13 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   panelRow(g, rx, ry, rw, "BLE  C6", b, wdBleFailed ? C_BAD : C_BLE);
   if (c5.linked()) snprintf(b, sizeof(b), "fw %s", c5.fw()); else snprintf(b, sizeof(b), "RX%d TX%d", SKIRF_C5_RX, SKIRF_C5_TX);
   panelRow(g, rx, ry, rw, "C5 link", b, UI_DIM);
+  if (unitRole != UNIT_SOLO) {
+    if (wardriveActive && meshOn) {
+      if (unitRole == UNIT_CORE) snprintf(b, sizeof(b), "CORE  %d node%s", meshNodeCount(), meshNodeCount() == 1 ? "" : "s");
+      else snprintf(b, sizeof(b), meshNodeLinked() ? "NODE  linked" : "NODE  search");
+    } else snprintf(b, sizeof(b), "%s", unitRole == UNIT_CORE ? "CORE" : "NODE");
+    panelRow(g, rx, ry, rw, "Cluster", b, (wardriveActive && meshFailed) ? C_BAD : acc);
+  }
   y += cardH + pad;
 
   // second column in portrait
@@ -7361,6 +7716,7 @@ void setup() {
   skiPanelDraw = drawTab5Panel;
 
   calLoaded = loadCalibration();
+  meshLoadPrefs();        // Solo / Core / Node and the known nodes
   if (calLoaded && lgfxCalOk) tft.setTouchCalibrate(lgfxCal);
   applyTransportProfile(WD_XPORT_CAR);
   // Respect saved orientation (0/1/2/3). Do NOT force portrait — that
@@ -7428,6 +7784,13 @@ void loop() {
   handlePortal();
   maintainHomeWifi();
 
+  if (wardriveActive) {
+    meshSetBusy(scanPhase != 0);                 // a Node keeps off the cluster channel while it scans
+    meshTick();
+    if (unitRole == UNIT_CORE) coreDrain();
+  }
+  if (meshRosterDirty) { meshRosterDirty = false; meshSavePrefs(); }
+  clusterScreenTick();
   if (wardriveActive && (millis() - lastUiTouchMs > 350)) pumpWardriveScan();
 
   static unsigned long last1Hz = 0;
@@ -7793,6 +8156,16 @@ void loop() {
         }
       }
 
+      else if (currentScreen == UNIT_SCREEN) {
+        if (ty >= tft.height() - 48 && tx <= 110) {
+          currentScreen = SETTINGS_SCREEN; drawSettingsScreen(); beep(1, 30); touchIgnoreUntilUp = true;
+        }
+      }
+      else if (currentScreen == CLUSTER_SCREEN) {
+        if (ty >= tft.height() - 48 && tx <= 110) {
+          currentScreen = UNIT_SCREEN; drawUnitScreen(); beep(1, 25); touchIgnoreUntilUp = true;
+        }
+      }
       else if (currentScreen == PRO_SCREEN) {
         int w = tft.width();
         int h = tft.height();

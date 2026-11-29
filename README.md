@@ -82,7 +82,7 @@ It is passive: it only receives the beacons and adverts that devices broadcast o
 
 ## M5Stack Tab5 port (experimental)
 
-[`src/SKIrf_WARDRIVER_TAB5/`](src/SKIrf_WARDRIVER_TAB5/) runs the same wardriver on the M5Stack Tab5's 5" screen, with a GPS on PORT.A. The Tab5's own radio is 2.4 GHz only, so it borrows an ESP32-C5 for 5 GHz: flash [`src/SKIrf_C5_RADIO/`](src/SKIrf_C5_RADIO/) onto any C5 board (a CYD works) and wire it with three wires. The two radios then sweep 2.4 and 5 GHz at the same time. Wiring, build steps and status: [docs/TAB5.md](docs/TAB5.md).
+[`src/SKIrf_WARDRIVER_TAB5/`](src/SKIrf_WARDRIVER_TAB5/) runs the same wardriver on the M5Stack Tab5's 5" screen, with a GPS on PORT.A. The Tab5's own radio is 2.4 GHz only, so it borrows an ESP32-C5 for 5 GHz: flash [`src/SKIrf_C5_RADIO/`](src/SKIrf_C5_RADIO/) onto any C5 board (a CYD works) and wire it with three wires. The two radios then sweep 2.4 and 5 GHz at the same time. Cluster mode works too, with the C5 carrying the ESP-NOW traffic. Wiring, build steps and status: [docs/TAB5.md](docs/TAB5.md).
 
 ## What you need
 

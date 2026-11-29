@@ -21,6 +21,10 @@
  *  5 GHz only, while the Tab5's C6 sweeps 2.4 GHz at the same time) and sends every
  *  access point back as one text line. Protocol: src/SKIrf_WARDRIVER_TAB5/SKIrf_C5Link.h
  *
+ *  It is also the Tab5's ESP-NOW radio for cluster mode (Core / Node): the ESP32-P4 has no
+ *  ESP-NOW, so the Tab5 passes cluster frames through here. Between sweeps this board sits
+ *  on the cluster channel (6). Other units see THIS board's MAC as the Tab5's.
+ *
  *  Arduino: Tools > Board "ESP32C5 Dev Module" (esp32 by Espressif 3.3.x).
  *  With SKIRF_C5R_CYD_SCREEN 1 the CYD's screen shows the link status (needs LovyanGFX);
  *  set it to 0 for a bare C5 board (XIAO ESP32-C5, DevKitC-1, ...).
@@ -29,8 +33,9 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_now.h>
 
-#define C5R_FW            "1.0"
+#define C5R_FW            "1.1"     // 1.1: ESP-NOW bridge for cluster mode
 #define LINK_RX           4        // from the Tab5's TX (G49)
 #define LINK_TX           5        // to the Tab5's RX (G50)
 #define LINK_BAUD         921600
@@ -56,7 +61,76 @@ bool evtRegistered = false;
 unsigned long scanStartMs = 0, lastHostMs = 0, lastDrawMs = 0;
 uint32_t sweeps = 0, lastCount = 0, last5 = 0, totalAps = 0, cmdErrors = 0;
 char country[4] = C5R_COUNTRY;
-char lineBuf[128];
+char lineBuf[600];
+
+// ---- ESP-NOW bridge ----
+#define NOW_CH 6
+bool nowOn = false;
+uint32_t nowRx = 0, nowTx = 0, nowTxFail = 0;
+struct NowFrame { uint8_t mac[6]; int8_t rssi; uint8_t len; uint8_t d[250]; };
+QueueHandle_t nowQ = nullptr;      // frames from the Wi-Fi task, printed by loop()
+volatile int nowSentPending = 0, nowSentOk = 0;
+
+static void nowOnRecv(const esp_now_recv_info_t* info, const uint8_t* d, int len) {
+  if (!nowQ || len <= 0 || len > 250) return;
+  NowFrame f;
+  memcpy(f.mac, info->src_addr, 6);
+  f.rssi = info->rx_ctrl ? (int8_t)info->rx_ctrl->rssi : 0;
+  f.len = (uint8_t)len;
+  memcpy(f.d, d, len);
+  xQueueSend(nowQ, &f, 0);
+}
+static void nowOnSent(const esp_now_send_info_t*, esp_now_send_status_t st) {
+  if (st == ESP_NOW_SEND_SUCCESS) nowSentOk++;
+  nowSentPending++;
+}
+static bool hex2(const char* h, uint8_t* out, int max, int& n) {
+  n = 0;
+  auto v = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1)); };
+  while (h[0] && h[1] && n < max) {
+    int a = v(h[0]), b = v(h[1]);
+    if (a < 0 || b < 0) return false;
+    out[n++] = (uint8_t)((a << 4) | b); h += 2;
+  }
+  return true;
+}
+void nowStart() {
+  if (!nowOn) {
+    if (!nowQ) nowQ = xQueueCreate(24, sizeof(NowFrame));
+    if (esp_now_init() != ESP_OK) { Link.print("$NIOK,0\n"); return; }
+    esp_now_register_recv_cb(nowOnRecv);
+    esp_now_register_send_cb(nowOnSent);
+    nowOn = true;
+  }
+  esp_wifi_set_channel(NOW_CH, WIFI_SECOND_CHAN_NONE);
+  Link.print("$NIOK,1\n");
+}
+void nowStop() {
+  if (!nowOn) return;
+  esp_now_unregister_recv_cb();
+  esp_now_unregister_send_cb();
+  esp_now_deinit();
+  nowOn = false;
+}
+void nowPump() {
+  if (!nowOn) return;
+  NowFrame f;
+  static char b[20 + 2 * 250 + 2];
+  static const char* hx = "0123456789ABCDEF";
+  while (nowQ && xQueueReceive(nowQ, &f, 0) == pdTRUE) {
+    int k = snprintf(b, sizeof(b), "$NR,%02X%02X%02X%02X%02X%02X,%d,", f.mac[0], f.mac[1], f.mac[2], f.mac[3], f.mac[4], f.mac[5], (int)f.rssi);
+    for (int i = 0; i < f.len; i++) { b[k++] = hx[f.d[i] >> 4]; b[k++] = hx[f.d[i] & 15]; }
+    b[k++] = '\n'; b[k] = 0;
+    Link.print(b);
+    nowRx++;
+  }
+  while (nowSentPending > 0) {
+    nowSentPending--;
+    bool ok = nowSentOk > 0;
+    if (ok) nowSentOk--;
+    Link.print(ok ? "$NT,1\n" : "$NT,0\n");
+  }
+}
 int lineLen = 0;
 char macStr[18] = "";
 
@@ -127,6 +201,7 @@ void harvest() {
   sendLine(b);
   sweeps++; lastCount = n; last5 = n5; totalAps += n;
   scanning = false;
+  if (nowOn) esp_wifi_set_channel(NOW_CH, WIFI_SECOND_CHAN_NONE);   // back on the cluster channel
 }
 
 void handleLine(char* s) {
@@ -134,6 +209,30 @@ void handleLine(char* s) {
   lastHostMs = millis();
   if (!strcmp(s, "$PING")) { sendHello("PONG"); return; }
   if (!strcmp(s, "$STOP")) { if (scanning) esp_wifi_scan_stop(); scanning = false; return; }
+  if (!strcmp(s, "$NI")) { nowStart(); return; }
+  if (!strcmp(s, "$NE")) { nowStop(); return; }
+  if (!strncmp(s, "$NP,", 4) || !strncmp(s, "$ND,", 4)) {
+    uint8_t m[6]; int n;
+    if (!nowOn || !hex2(s + 4, m, 6, n) || n != 6) { cmdErrors++; return; }
+    if (s[2] == 'P') {
+      if (!esp_now_is_peer_exist(m)) {
+        esp_now_peer_info_t p = {};
+        memcpy(p.peer_addr, m, 6); p.channel = 0; p.encrypt = false;
+        esp_now_add_peer(&p);
+      }
+    } else esp_now_del_peer(m);
+    return;
+  }
+  if (!strncmp(s, "$NS,", 4)) {
+    uint8_t m[6], d[250]; int n, dl;
+    char* comma = strchr(s + 4, ',');
+    if (!nowOn || !comma) { Link.print("$NT,0\n"); return; }
+    *comma = 0;
+    if (!hex2(s + 4, m, 6, n) || n != 6 || !hex2(comma + 1, d, 250, dl) || dl == 0) { cmdErrors++; Link.print("$NT,0\n"); return; }
+    if (!esp_now_is_peer_exist(m)) { esp_now_peer_info_t p = {}; memcpy(p.peer_addr, m, 6); esp_now_add_peer(&p); }
+    if (esp_now_send(m, d, dl) == ESP_OK) nowTx++; else { nowTxFail++; Link.print("$NT,0\n"); }
+    return;
+  }
   if (!strncmp(s, "$CC,", 4)) {
     strncpy(country, s + 4, 2); country[2] = 0;
     esp_wifi_set_country_code(country, false);
@@ -164,13 +263,14 @@ void drawStatus() {
   snprintf(b, sizeof(b), "last %lu APs (%lu on 5 GHz)", (unsigned long)lastCount, (unsigned long)last5); lcd.drawString(b, 10, 136);
   snprintf(b, sizeof(b), "total %lu  country %s", (unsigned long)totalAps, country); lcd.drawString(b, 10, 162);
   snprintf(b, sizeof(b), "link RX%d TX%d  %d baud", LINK_RX, LINK_TX, LINK_BAUD); lcd.drawString(b, 10, 188);
+  if (nowOn) { snprintf(b, sizeof(b), "cluster ESP-NOW  rx %lu  tx %lu", (unsigned long)nowRx, (unsigned long)nowTx); lcd.drawString(b, 10, 214); }
   lcd.endWrite();
 }
 #endif
 
 void setup() {
   Serial.begin(115200);
-  Link.setRxBufferSize(1024);
+  Link.setRxBufferSize(4096);
   Link.setTxBufferSize(4096);
   Link.begin(LINK_BAUD, SERIAL_8N1, LINK_RX, LINK_TX);
   radioUp();
@@ -203,6 +303,7 @@ void loop() {
     if (c == '$') lineLen = 0;
     if (lineLen < (int)sizeof(lineBuf) - 1) lineBuf[lineLen++] = (char)c; else lineLen = 0;
   }
+  nowPump();
   if (scanning && scanDone) harvest();
   if (scanning && millis() - scanStartMs > 15000) {   // stuck: give back what there is
     esp_wifi_scan_stop();

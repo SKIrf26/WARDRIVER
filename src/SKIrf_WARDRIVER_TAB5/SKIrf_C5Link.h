@@ -15,10 +15,19 @@
  *                      m24 / m5 are ESP-IDF channel bitmaps: 0 = every channel,
  *                      1 = none (bit 0 is not a channel)
  *                $STOP
+ *                $NI / $NE                             ESP-NOW on (channel 6) / off
+ *                $NP,<mac12> / $ND,<mac12>             add / delete an ESP-NOW peer
+ *                $NS,<mac12>,<data hex>                send one ESP-NOW frame
  *   C5 -> Tab5   $HELLO,SKIrf-C5R,<fw>,<mac>          at boot and as the reply to $PING
  *                $AP,<bssid>,<rssi>,<ch>,<auth>,<ssid hex>
  *                $DONE,<count>
+ *                $NIOK,<0|1>                           reply to $NI
+ *                $NR,<mac12>,<rssi>,<data hex>         ESP-NOW frame received
+ *                $NT,<0|1>                             ESP-NOW send result (1 = delivered)
  *                $ERR,<text>
+ *
+ * The ESP32-P4 has no ESP-NOW (the C6 firmware does not expose it), so cluster mode's
+ * ESP-NOW runs on the C5 and the frames cross this link (SKIrf_EspNowBridge.h).
  */
 #include <Arduino.h>
 #include <HardwareSerial.h>
@@ -26,6 +35,9 @@
 #ifndef SKIRF_C5_BAUD
 #define SKIRF_C5_BAUD 921600
 #endif
+
+typedef void (*SkiNowRecvFn)(const uint8_t* mac, int rssi, const uint8_t* data, int len);
+typedef void (*SkiNowSentFn)(bool ok);
 
 struct C5Ap { uint8_t bssid[6]; int8_t rssi; uint8_t ch; uint8_t auth; char ssid[33]; };
 
@@ -57,6 +69,37 @@ public:
   int rxPin() const { return _rx; }
   int txPin() const { return _tx; }
   const char* lastErr() const { return _err; }
+  const char* mac() const { return _mac; }          // the C5's MAC: what other cluster units see
+
+  // ---- ESP-NOW bridge (cluster mode) ----
+  SkiNowRecvFn nowRecv = nullptr;
+  SkiNowSentFn nowSent = nullptr;
+  // Blocks up to 800 ms for the C5's answer.
+  bool nowInit() {
+    if (!linked()) return false;
+    _nowAck = -1;
+    send("$NI");
+    unsigned long t = millis();
+    while (_nowAck < 0 && millis() - t < 800) delay(5);
+    _nowOn = (_nowAck == 1);
+    return _nowOn;
+  }
+  void nowDeinit() { send("$NE"); _nowOn = false; }
+  bool nowOn() const { return _nowOn; }
+  void nowPeer(const uint8_t* mac, bool add) {
+    char b[24]; snprintf(b, sizeof(b), "$N%c,%02X%02X%02X%02X%02X%02X", add ? 'P' : 'D', mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    send(b);
+  }
+  bool nowSend(const uint8_t* mac, const uint8_t* d, size_t len) {
+    if (!_nowOn || len > 250) return false;
+    char b[20 + 2 * 250 + 2];
+    int k = snprintf(b, sizeof(b), "$NS,%02X%02X%02X%02X%02X%02X,", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    static const char* hx = "0123456789ABCDEF";
+    for (size_t i = 0; i < len; i++) { b[k++] = hx[d[i] >> 4]; b[k++] = hx[d[i] & 15]; }
+    b[k] = 0;
+    send(b);
+    return true;
+  }
 
   void setCountry(const char* cc) { char b[16]; snprintf(b, sizeof(b), "$CC,%s", cc); send(b); }
 
@@ -97,12 +140,30 @@ private:
   int _rx = -1, _tx = -1;
   char _fw[24] = "";
   char _err[48] = "";
-  char _line[160];
+  char _mac[13] = "";
+  volatile int _nowAck = -1;
+  volatile bool _nowOn = false;
+  uint8_t _nowBuf[256];
+  char _line[600];
   int _len = 0;
 
   void lock() { if (_mux) xSemaphoreTake(_mux, portMAX_DELAY); }
   void unlock() { if (_mux) xSemaphoreGive(_mux); }
-  void send(const char* s) { _ser.print(s); _ser.print('\n'); }
+  SemaphoreHandle_t _txMux = nullptr;
+  void send(const char* s) {
+    if (!_txMux) _txMux = xSemaphoreCreateMutex();
+    xSemaphoreTake(_txMux, portMAX_DELAY);
+    _ser.print(s); _ser.print('\n');
+    xSemaphoreGive(_txMux);
+  }
+  static bool parseMac12(const char* h, uint8_t* m) {
+    for (int i = 0; i < 6; i++) {
+      int a = hexv(h[2 * i]), b = hexv(h[2 * i + 1]);
+      if (a < 0 || b < 0) return false;
+      m[i] = (uint8_t)((a << 4) | b);
+    }
+    return true;
+  }
 
   static void taskThunk(void* p) {
     SkiC5Link* self = (SkiC5Link*)p;
@@ -142,8 +203,24 @@ private:
     if (!strcmp(f[0], "HELLO") || !strcmp(f[0], "PONG")) {
       _lastHello = millis();
       if (nf >= 3) { strncpy(_fw, f[2], sizeof(_fw) - 1); _fw[sizeof(_fw) - 1] = 0; }
+      if (nf >= 4) { strncpy(_mac, f[3], sizeof(_mac) - 1); _mac[sizeof(_mac) - 1] = 0; }
       return;
     }
+    if (!strcmp(f[0], "NR") && nf >= 4) {
+      uint8_t m[6];
+      if (strlen(f[1]) < 12 || !parseMac12(f[1], m)) { _bad++; return; }
+      const char* h = f[3]; int n = 0;
+      while (h[0] && h[1] && n < (int)sizeof(_nowBuf)) {
+        int a = hexv(h[0]), b = hexv(h[1]);
+        if (a < 0 || b < 0) break;
+        _nowBuf[n++] = (uint8_t)((a << 4) | b); h += 2;
+      }
+      _lastHello = millis();
+      if (nowRecv && _nowOn) nowRecv(m, atoi(f[2]), _nowBuf, n);
+      return;
+    }
+    if (!strcmp(f[0], "NT")) { if (nowSent) nowSent(nf >= 2 && f[1][0] == '1'); return; }
+    if (!strcmp(f[0], "NIOK")) { _nowAck = (nf >= 2 && f[1][0] == '1') ? 1 : 0; return; }
     if (!strcmp(f[0], "AP") && nf >= 6) {
       C5Ap a; memset(&a, 0, sizeof(a));
       unsigned b[6];
