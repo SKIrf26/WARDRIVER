@@ -67,6 +67,7 @@ public:
   uint32_t sweeps() const { return _sweeps; }
   uint32_t lastCount() const { return _lastCount; }
   uint32_t badLines() const { return _bad; }
+  uint32_t rxBytes() const { return _rxBytes; }
   int rxPin() const { return _rx; }
   int txPin() const { return _tx; }
   const char* lastErr() const { return _err; }
@@ -137,7 +138,8 @@ private:
   volatile int _n = 0;
   volatile bool _done = false, _scanning = false;
   volatile unsigned long _lastHello = 0, _scanAt = 0, _lastPing = 0, _swapAt = 0;
-  volatile uint32_t _sweeps = 0, _lastCount = 0, _bad = 0;
+  volatile uint32_t _sweeps = 0, _lastCount = 0, _bad = 0, _rxBytes = 0;
+  unsigned long _diagAt = 0;
   int _rx = -1, _tx = -1;
   char _fw[24] = "";
   char _err[48] = "";
@@ -175,6 +177,7 @@ private:
     while (_ser.available() > 0) {
       int c = _ser.read();
       if (c < 0) break;
+      _rxBytes++;
       if (c == '\r') continue;
       if (c == '\n') { _line[_len] = 0; if (_len) handle(_line); _len = 0; continue; }
       if (c == '$') _len = 0;                  // resync on a new sentence
@@ -182,6 +185,14 @@ private:
     }
     unsigned long now = millis();
     if (!_scanning && now - _lastPing > 2000) { _lastPing = now; send("$PING"); }
+    // Not linked: say what the wires are doing, every 5 s (Serial Monitor)
+    if (!linked() && now - _diagAt > 5000) {
+      _diagAt = now;
+      Serial.printf("C5 link: no answer. RX=G%d TX=G%d, %lu bytes received, %lu bad lines%s\n", _rx, _tx,
+                    (unsigned long)_rxBytes, (unsigned long)_bad,
+                    _rxBytes == 0 ? " -> nothing arriving: check GND, power, C5 firmware, wires"
+                                  : " -> data but no answer: wrong firmware or a bad connection");
+    }
     // Nothing heard yet: the two wires may be the other way round. Swap every 3 s until the
     // C5 answers, then keep that order.
     if (!_lastHello && now - _swapAt > 3000) {

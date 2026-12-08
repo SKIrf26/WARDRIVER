@@ -7948,7 +7948,8 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   panelRow(g, rx, ry, rw, "2.4 GHZ", b, wdWifiFailed ? C_BAD : C_W24);
 #if SKIRF_TAB5_5GHZ
   if (c5.linked()) snprintf(b, sizeof(b), "%s  %d", wdC5Scanning ? "SWEEP" : "LINK", sessionWifi5Total);
-  else snprintf(b, sizeof(b), c5.everLinked() ? "LOST" : "NO C5");
+  else if (c5.rxBytes() == 0) snprintf(b, sizeof(b), "NO C5 0B");
+  else snprintf(b, sizeof(b), "%s %luB", c5.everLinked() ? "LOST" : "NOISE", (unsigned long)c5.rxBytes());
   panelRow(g, rx, ry, rw, "5 GHZ", b, c5.linked() ? C_W5 : C_WARN);
 #endif
   snprintf(b, sizeof(b), "%s %d", wdBleFailed ? "OFF" : "ON", sessionBleTotal);
