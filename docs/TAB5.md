@@ -55,6 +55,14 @@ Cluster mode works the same as on the CYD: Settings > Cluster role, or the Clust
 - **Tab5 as Node:** the C6 sweeps 2.4 GHz and the C5 sweeps 5 GHz. Between sweeps the C5 goes back to channel 6, and the Tab5 forwards its share of the channels to the Core.
 - **The MAC other units see is the C5's MAC**, not the Tab5's. To add the Tab5 to a Core's node list, use the MAC shown on the Tab5's Cluster screen (Settings > Cluster role > Cluster status). The side panel shows the cluster role and how many nodes have joined, or whether the Tab5 has linked to a Core.
 
+## Updating the C6 radio firmware
+
+The Tab5's P4 controls its C6 radio through ESP-Hosted, and the two sides should run the same ESP-Hosted version. This build's side is **2.12.13** (esp32 Arduino core 3.3.12). M5Stack ships the C6 with an older version. A mismatch is a known cause of flaky Wi-Fi, such as the portal hotspot dropping phones.
+
+- At boot the Serial Monitor prints `C6 radio firmware X.Y.Z, host 2.12.13: …`.
+- **Settings > C6 radio** shows the C6's version, or **Update** when it is older. Tap it to update: the Tab5 joins your home Wi-Fi, downloads the matching C6 image from Espressif (`espressif.github.io/arduino-esp32/hosted/esp32c6-v2.12.13.bin`), flashes the C6, and restarts. It takes about a minute. Keep the Tab5 powered the whole time.
+- Re-run it whenever the firmware is rebuilt with a newer esp32 core.
+
 ## Building
 
 ### Tab5 firmware (`src/SKIrf_WARDRIVER_TAB5`)

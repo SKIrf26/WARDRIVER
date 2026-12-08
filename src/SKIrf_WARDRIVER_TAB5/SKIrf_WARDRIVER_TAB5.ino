@@ -5453,7 +5453,7 @@ void activateSettingsItem(int i) {
     currentScreen = GPS_PINS_SCREEN;
     drawGpsPinsScreen();
   }
-  else if (i == 8) { runCalibration(); }
+  else if (i == 8) { runC6FirmwareScreen(); currentScreen = SETTINGS_SCREEN; drawSettingsScreen(); }
   else if (i == 11) { currentScreen = STORAGE_SCREEN; drawStorageScreen(); }
   else if (i == 12) { unitScroll = 0; currentScreen = UNIT_SCREEN; drawUnitScreen(); }
   else if (i == 9) {
@@ -5881,14 +5881,132 @@ void storageTouch(int tx, int ty) {
   }
 }
 
+// ================= Tab5: the C6 radio's ESP-Hosted firmware =================
+// The P4 talks to the C6 through ESP-Hosted. This build's host side is ESP-Hosted 2.12.13
+// (esp32 3.3.12); M5Stack ships the C6 with an older version. A mismatch is a known cause of
+// flaky Wi-Fi, such as the portal hotspot dropping phones. Espressif publishes the matching
+// C6 image, so the Tab5 can update its C6 over the home Wi-Fi (Settings > C6 radio).
+#include "esp32-hal-hosted.h"
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+uint32_t c6Host[3] = {0, 0, 0}, c6Slave[3] = {0, 0, 0};
+int c6FwState = -1;           // -1 unknown, 0 matches, 1 C6 older (update), 2 C6 newer
+
+void c6FwRefresh() {
+  if (!hostedIsInitialized()) return;
+  hostedGetHostVersion(&c6Host[0], &c6Host[1], &c6Host[2]);
+  bool upd = hostedHasUpdate();            // also reads the C6's version
+  hostedGetSlaveVersion(&c6Slave[0], &c6Slave[1], &c6Slave[2]);
+  uint32_t h = (c6Host[0] << 16) | (c6Host[1] << 8) | c6Host[2];
+  uint32_t sv = (c6Slave[0] << 16) | (c6Slave[1] << 8) | c6Slave[2];
+  c6FwState = sv == 0 ? -1 : (upd ? 1 : (sv > h ? 2 : 0));
+  Serial.printf("C6 radio firmware %lu.%lu.%lu, host %lu.%lu.%lu: %s\n",
+                (unsigned long)c6Slave[0], (unsigned long)c6Slave[1], (unsigned long)c6Slave[2],
+                (unsigned long)c6Host[0], (unsigned long)c6Host[1], (unsigned long)c6Host[2],
+                c6FwState == 0 ? "match" : (c6FwState == 1 ? "C6 is OLDER: update it in Settings > C6 radio" : (c6FwState == 2 ? "C6 is newer" : "unknown")));
+}
+void c6FwLabel(char* out, size_t n) {
+  if (c6FwState < 0) snprintf(out, n, "Check");
+  else if (c6FwState == 1) snprintf(out, n, "Update");
+  else snprintf(out, n, "%lu.%lu.%lu", (unsigned long)c6Slave[0], (unsigned long)c6Slave[1], (unsigned long)c6Slave[2]);
+}
+
+// A tap (or the timeout) closes the message; waits for the finger to lift.
+void c6WaitTap(unsigned long ms) {
+  int x, y;
+  unsigned long t = millis();
+  while (getTouchMapped(x, y) && millis() - t < 1500) delay(20);
+  t = millis();
+  while (!getTouchMapped(x, y) && millis() - t < ms) delay(20);
+  t = millis();
+  while (getTouchMapped(x, y) && millis() - t < 1500) delay(20);
+  touchIgnoreUntilUp = true;
+}
+
+void runC6FirmwareScreen() {
+  char a[48], b[48];
+  showWdgStatusScreen("Checking the C6 radio...", "", "", -1, 0, "C6 RADIO");
+  if (!hostedIsInitialized()) { WiFi.mode(WIFI_STA); delay(300); }
+  c6FwRefresh();
+  snprintf(a, sizeof(a), "C6 %lu.%lu.%lu   needs %lu.%lu.%lu", (unsigned long)c6Slave[0], (unsigned long)c6Slave[1], (unsigned long)c6Slave[2],
+           (unsigned long)c6Host[0], (unsigned long)c6Host[1], (unsigned long)c6Host[2]);
+  if (c6FwState != 1) {
+    showWdgStatusScreen(c6FwState == 0 ? "C6 firmware is up to date" : (c6FwState == 2 ? "C6 firmware is newer" : "Could not read the C6"),
+                        a, c6FwState < 0 ? "Try again after a Wi-Fi scan" : "", -1, 0, "C6 RADIO");
+    beep(1, 40);
+    c6WaitTap(10000);
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    showWdgStatusScreen("Update needs the internet", a, "Joining home Wi-Fi...", -1, 0, "C6 RADIO");
+    if (homeSSID.length() == 0 || !tryConnectHomeWifi(15000)) {
+      showWdgStatusScreen("No internet Wi-Fi", a, "Set home Wi-Fi first (Settings > Wi-Fi)", -1, 0, "C6 RADIO");
+      beep(1, 80);
+      c6WaitTap(10000);
+      return;
+    }
+  }
+  showWdgStatusScreen("Downloading C6 firmware", a, "Do not power off", 0, 100, "C6 RADIO");
+  bool ok = false;
+  const char* err = "download failed";
+  NetworkClientSecure* cl = new NetworkClientSecure();
+  if (cl) {
+    cl->setInsecure();
+    HTTPClient http;
+    if (http.begin(*cl, hostedGetUpdateURL())) {
+      int code = http.GET();
+      int total = http.getSize();
+      if (code == HTTP_CODE_OK && total > 0 && hostedBeginUpdate()) {
+        uint8_t* buf = (uint8_t*)malloc(2048);
+        NetworkClient* st = http.getStreamPtr();
+        int left = total, lastPct = -1;
+        unsigned long lastData = millis();
+        err = "write failed";
+        while (buf && left > 0 && http.connected() && millis() - lastData < 15000) {
+          size_t avail = st->available();
+          if (!avail) { delay(2); continue; }
+          int rd = st->readBytes(buf, min((int)avail, min(2048, left)));
+          if (rd <= 0) continue;
+          lastData = millis();
+          if (!hostedWriteUpdate(buf, rd)) break;
+          left -= rd;
+          int pct = (int)((int64_t)(total - left) * 100 / total);
+          if (pct != lastPct && pct % 5 == 0) { lastPct = pct; showWdgStatusScreen("Updating the C6 radio", a, "Do not power off", pct, 100, "C6 RADIO"); }
+        }
+        if (buf) free(buf);
+        if (left == 0) {
+          err = "finish failed";
+          ok = hostedEndUpdate() && hostedActivateUpdate();
+        } else if (left > 0) err = "download stopped";
+      } else if (code != HTTP_CODE_OK) {
+        static char e[24]; snprintf(e, sizeof(e), "HTTP %d", code); err = e;
+      }
+      http.end();
+    }
+    delete cl;
+  }
+  if (ok) {
+    showWdgStatusScreen("C6 radio updated", a, "Restarting...", 100, 100, "C6 RADIO");
+    Serial.println("C6 radio updated, restarting");
+    beep(2, 60);
+    delay(1500);
+    ESP.restart();
+  }
+  snprintf(b, sizeof(b), "Update failed: %s", err);
+  Serial.printf("C6 radio %s\n", b);
+  showWdgStatusScreen(b, a, "The C6 keeps its old firmware", -1, 0, "C6 RADIO");
+  beep(1, 120);
+  c6WaitTap(10000);
+}
+
 // ================= SETTINGS: grouped list, drag to scroll =================
 // Each row maps to an action index understood by activateSettingsItem():
-// 0 bright 1 theme 2 orientation 3 portal 4 logs 5 wifi 6 about 7 gps pins 8 touch cal 9 stats 10 pro
+// 0 bright 1 theme 2 orientation 3 portal 4 logs 5 wifi 6 about 7 gps pins 8 C6 radio (Tab5) 9 stats 10 pro
 static const SetRow SET_ROWS[] = {
   { "Display", -1, -1 },
   { "Brightness", 0, ICON_BRIGHTNESS }, { "Theme", 1, ICON_PALETTE }, { "Orientation", 2, ICON_ROTATE },
   { "Connections", -1, -1 },
-  { "Wi-Fi", 5, ICON_WIFI }, { "Web portal", 3, ICON_PORTAL }, { "Cluster role", 12, ICON_RADAR }, { "GPS pins", 7, ICON_PIN },
+  { "Wi-Fi", 5, ICON_WIFI }, { "Web portal", 3, ICON_PORTAL }, { "Cluster role", 12, ICON_RADAR }, { "GPS pins", 7, ICON_PIN }, { "C6 radio", 8, ICON_CHIP },
   { "Your data", -1, -1 },
   { "Logs", 4, ICON_FOLDER }, { "Storage", 11, ICON_FOLDER }, { "WDGWars stats", 9, ICON_TROPHY },
   { "Advanced", -1, -1 },
@@ -5919,6 +6037,7 @@ void settingsValue(int action, char* out, size_t n) {
     case 4: snprintf(out, n, "%s", sdReady ? "SD card" : "Flash"); break;
     case 5: snprintf(out, n, "%s", WiFi.status() == WL_CONNECTED ? "Connected" : (homeSSID.length() ? homeSSID.c_str() : "Not set")); break;
     case 7: snprintf(out, n, "%d / %d", gpsRxPin, gpsTxPin); break;
+    case 8: c6FwLabel(out, n); break;
     case 11: snprintf(out, n, "%s", logStoreMode == 1 ? "Card" : (logStoreMode == 2 ? "Flash" : "Auto")); break;
     case 10: snprintf(out, n, "%s", proMode ? "On" : "Off"); break;
     default: break;
@@ -7769,6 +7888,7 @@ void setup() {
 
   // 1-minute web portal AP — NON-BLOCKING (tickPortalCountdown in loop)
   startPortalAP();
+  c6FwRefresh();   // Tab5: log whether the C6's ESP-Hosted firmware matches this build
   runPortalCountdown();
 
   // Only force calibration if none is saved
