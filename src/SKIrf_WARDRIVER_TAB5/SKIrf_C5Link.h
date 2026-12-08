@@ -18,7 +18,8 @@
  *                $NI / $NE                             ESP-NOW on (channel 6) / off
  *                $NP,<mac12> / $ND,<mac12>             add / delete an ESP-NOW peer
  *                $NS,<mac12>,<data hex>                send one ESP-NOW frame
- *   C5 -> Tab5   $HELLO,SKIrf-C5R,<fw>,<mac>          at boot and as the reply to $PING
+ *   C5 -> Tab5   $HELLO,SKIrf-C5R,<fw>,<mac>[,<reset>] at boot; $PONG,... as the reply to $PING
+ *                                                      reset = esp_reset_reason() (9 = brownout)
  *                $AP,<bssid>,<rssi>,<ch>,<auth>,<ssid hex>
  *                $DONE,<count>
  *                $NIOK,<0|1>                           reply to $NI
@@ -68,6 +69,7 @@ public:
   uint32_t lastCount() const { return _lastCount; }
   uint32_t badLines() const { return _bad; }
   uint32_t rxBytes() const { return _rxBytes; }
+  uint32_t brownouts() const { return _brownouts; }   // C5 restarts from a power dip, this session
   int rxPin() const { return _rx; }
   int txPin() const { return _tx; }
   const char* lastErr() const { return _err; }
@@ -138,7 +140,8 @@ private:
   volatile int _n = 0;
   volatile bool _done = false, _scanning = false;
   volatile unsigned long _lastHello = 0, _scanAt = 0, _lastPing = 0, _swapAt = 0;
-  volatile uint32_t _sweeps = 0, _lastCount = 0, _bad = 0, _rxBytes = 0;
+  volatile uint32_t _sweeps = 0, _lastCount = 0, _bad = 0, _rxBytes = 0, _brownouts = 0;
+  unsigned long _lastHelloBoot = 0;
   unsigned long _diagAt = 0;
   int _rx = -1, _tx = -1;
   char _fw[24] = "";
@@ -227,6 +230,13 @@ private:
       _lastHello = millis();
       if (nf >= 3) { strncpy(_fw, f[2], sizeof(_fw) - 1); _fw[sizeof(_fw) - 1] = 0; }
       if (nf >= 4) { strncpy(_mac, f[3], sizeof(_mac) - 1); _mac[sizeof(_mac) - 1] = 0; }
+      if (!strcmp(f[0], "HELLO")) {           // the C5 just started
+        int why = nf >= 5 ? atoi(f[4]) : -1;
+        if (why == 9) _brownouts++;
+        if (_lastHelloBoot) Serial.printf("C5 radio restarted (reason %d%s), %lu brownouts this session\n", why,
+                                         why == 9 ? " = BROWNOUT" : "", (unsigned long)_brownouts);
+        _lastHelloBoot = millis();
+      }
       return;
     }
     if (!strcmp(f[0], "NR") && nf >= 4) {

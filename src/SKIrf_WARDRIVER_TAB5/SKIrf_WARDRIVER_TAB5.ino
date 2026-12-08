@@ -7962,8 +7962,10 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
     panelRow(g, rx, ry, rw, "CLUSTER", b, (wardriveActive && meshFailed) ? C_BAD : acc);
   }
 #if SKIRF_TAB5_5GHZ
-  if (c5.linked()) snprintf(b, sizeof(b), "FW %s", c5.fw()); else snprintf(b, sizeof(b), "G%d / G%d", SKIRF_C5_TX, SKIRF_C5_RX);
-  panelRow(g, rx, ry, rw, "C5", b, UI_DIM);
+  if (c5.brownouts()) snprintf(b, sizeof(b), "BROWNOUT x%lu", (unsigned long)c5.brownouts());
+  else if (c5.linked()) snprintf(b, sizeof(b), "FW %s", c5.fw());
+  else snprintf(b, sizeof(b), "G%d / G%d", SKIRF_C5_TX, SKIRF_C5_RX);
+  panelRow(g, rx, ry, rw, "C5", b, c5.brownouts() ? C_WARN : UI_DIM);
 #else
   c6FwLabel(b, sizeof(b));
   panelRow(g, rx, ry, rw, "C6 FW", b, c6FwState == 1 ? C_WARN : UI_DIM);

@@ -36,7 +36,7 @@
 #include <esp_wifi.h>
 #include <esp_now.h>
 
-#define C5R_FW            "1.1"     // 1.1: ESP-NOW bridge for cluster mode
+#define C5R_FW            "1.2"     // 1.1: ESP-NOW bridge; 1.2: 13 dBm TX, reset reason in HELLO
 #define LINK_RX           4        // from the Tab5's TX (M5-Bus G47)
 #define LINK_TX           5        // to the Tab5's RX (M5-Bus G48)
 #define LINK_BAUD         921600
@@ -139,9 +139,11 @@ static void onScanDone(void*, esp_event_base_t, int32_t, void*) { scanDone = tru
 
 void sendLine(const char* s) { Link.print(s); Link.print('\n'); }
 
+// Why this board last started (esp_reset_reason(): 9 = brownout), sent in every HELLO/PONG
+int bootReason = 0;
 void sendHello(const char* tag) {
   char b[64];
-  snprintf(b, sizeof(b), "$%s,SKIrf-C5R,%s,%s", tag, C5R_FW, macStr);
+  snprintf(b, sizeof(b), "$%s,SKIrf-C5R,%s,%s,%d", tag, C5R_FW, macStr, bootReason);
   sendLine(b);
 }
 
@@ -154,6 +156,9 @@ void radioUp() {
   WiFi.setBandMode(WIFI_BAND_MODE_AUTO);
 #endif
   esp_wifi_set_country_code(country, false);
+  // 13 dBm instead of ~20: much smaller current spikes on each probe, so a board fed from
+  // the Tab5's 5 V rail does not brown out. Wardriving is mostly listening.
+  WiFi.setTxPower(WIFI_POWER_13dBm);
   if (!evtRegistered && esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &onScanDone, NULL) == ESP_OK)
     evtRegistered = true;
 }
@@ -271,6 +276,8 @@ void drawStatus() {
 
 void setup() {
   Serial.begin(115200);
+  bootReason = (int)esp_reset_reason();
+  if (bootReason == ESP_RST_BROWNOUT) Serial.println("Last reset: BROWNOUT (power dipped)");
   Link.setRxBufferSize(4096);
   Link.setTxBufferSize(4096);
   Link.begin(LINK_BAUD, SERIAL_8N1, LINK_RX, LINK_TX);
