@@ -7880,15 +7880,26 @@ volatile bool tab5Charging = false;
 
 // Rows and cards in the app's own typeface (native Saira), matching the main UI.
 static const int PANEL_ROW = 40;
+// Label left, value right, never overlapping: the value steps down a size when the row is
+// tight, and is cut with ".." if it still does not fit.
 static void panelRow(M5Canvas& g, int x, int& y, int w, const char* label, const char* value, uint16_t col) {
-  g.setFont(skiNative(F_XS));
+  int cy = y + PANEL_ROW / 2;
+  g.setFont(F_L);
   g.setTextDatum(ML_DATUM);
   g.setTextColor(UI_MUTE);
-  g.drawString(label, x, y + PANEL_ROW / 2);
-  g.setFont(skiNative(F_S));
+  int lw = g.drawString(label, x, cy);
+  int room = w - lw - 12;
+  char v[40];
+  snprintf(v, sizeof(v), "%s", value);
+  g.setFont(skiNative(F_XS));
+  if (g.textWidth(v) > room) g.setFont(F_L);
+  while (strlen(v) > 2 && g.textWidth(v) > room) {
+    size_t n = strlen(v);
+    v[n - 3] = '.'; v[n - 2] = '.'; v[n - 1] = 0;
+  }
   g.setTextDatum(MR_DATUM);
   g.setTextColor(col);
-  g.drawString(value, x + w, y + PANEL_ROW / 2);
+  g.drawString(v, x + w, cy);
   y += PANEL_ROW;
 }
 
@@ -7908,7 +7919,7 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   bool land = h > w;                 // tall strip on the right in landscape
   uint16_t acc = getAccent();
   char b[48];
-  const int pad = 16, gap = 14;
+  const int pad = 12, gap = 14;
   int colW = land ? w - 2 * pad : (w - 3 * pad) / 2;
   int x0 = pad, y = pad;
   g.drawFastVLine(0, 0, h, UI_LINE);   // divider from the main UI
@@ -7931,30 +7942,30 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   // radios
   int rr = (unitRole != UNIT_SOLO ? 5 : 4) - (SKIRF_TAB5_5GHZ ? 0 : 1);
   int ch = panelCard(g, x0, y, colW, rr, "RADIOS", acc);
-  int ry = y + 48, rx = x0 + 18, rw = colW - 36;
+  int ry = y + 48, rx = x0 + 14, rw = colW - 28;
   const char* st24 = wdWifiFailed ? "FAILED" : (wdLocalScanning ? "SWEEP" : (wardriveActive ? "READY" : "IDLE"));
-  snprintf(b, sizeof(b), "%s  %d", st24, sessionWifi24Total);
-  panelRow(g, rx, ry, rw, "2.4 GHZ  C6", b, wdWifiFailed ? C_BAD : C_W24);
+  snprintf(b, sizeof(b), "%s %d", st24, sessionWifi24Total);
+  panelRow(g, rx, ry, rw, "2.4 GHZ", b, wdWifiFailed ? C_BAD : C_W24);
 #if SKIRF_TAB5_5GHZ
   if (c5.linked()) snprintf(b, sizeof(b), "%s  %d", wdC5Scanning ? "SWEEP" : "LINK", sessionWifi5Total);
   else snprintf(b, sizeof(b), c5.everLinked() ? "LOST" : "NO C5");
-  panelRow(g, rx, ry, rw, "5 GHZ  C5", b, c5.linked() ? C_W5 : C_WARN);
+  panelRow(g, rx, ry, rw, "5 GHZ", b, c5.linked() ? C_W5 : C_WARN);
 #endif
-  snprintf(b, sizeof(b), "%s  %d", wdBleFailed ? "OFF" : "ON", sessionBleTotal);
-  panelRow(g, rx, ry, rw, "BLE  C6", b, wdBleFailed ? C_BAD : C_BLE);
+  snprintf(b, sizeof(b), "%s %d", wdBleFailed ? "OFF" : "ON", sessionBleTotal);
+  panelRow(g, rx, ry, rw, "BLE", b, wdBleFailed ? C_BAD : C_BLE);
   if (unitRole != UNIT_SOLO) {
     if (wardriveActive && meshOn) {
       if (unitRole == UNIT_CORE) snprintf(b, sizeof(b), "CORE  %d", meshNodeCount());
-      else snprintf(b, sizeof(b), meshNodeLinked() ? "NODE  LINKED" : "NODE  SEARCH");
+      else snprintf(b, sizeof(b), meshNodeLinked() ? "NODE LINKED" : "NODE SEARCH");
     } else snprintf(b, sizeof(b), "%s", unitRole == UNIT_CORE ? "CORE" : "NODE");
     panelRow(g, rx, ry, rw, "CLUSTER", b, (wardriveActive && meshFailed) ? C_BAD : acc);
   }
 #if SKIRF_TAB5_5GHZ
   if (c5.linked()) snprintf(b, sizeof(b), "FW %s", c5.fw()); else snprintf(b, sizeof(b), "G%d / G%d", SKIRF_C5_TX, SKIRF_C5_RX);
-  panelRow(g, rx, ry, rw, "C5 LINK", b, UI_DIM);
+  panelRow(g, rx, ry, rw, "C5", b, UI_DIM);
 #else
   c6FwLabel(b, sizeof(b));
-  panelRow(g, rx, ry, rw, "C6 FIRMWARE", b, c6FwState == 1 ? C_WARN : UI_DIM);
+  panelRow(g, rx, ry, rw, "C6 FW", b, c6FwState == 1 ? C_WARN : UI_DIM);
 #endif
   y += ch + gap;
 
@@ -7965,15 +7976,15 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   // GPS
   uint16_t gcol = gpsValid ? C_OK : C_WARN;
   int gh = panelCard(g, x1, y1, colW, 4, "GPS", gcol);
-  ry = y1 + 48; rx = x1 + 18;
-  snprintf(b, sizeof(b), "%s  %d", gpsValid ? "FIX" : (gpsChars ? "SEARCH" : "NO DATA"), gpsValid ? gpsSats : gpsInView);
-  panelRow(g, rx, ry, rw, "STATUS / SATS", b, gcol);
+  ry = y1 + 48; rx = x1 + 14;
+  snprintf(b, sizeof(b), "%s %d", gpsValid ? "FIX" : (gpsChars ? "SEARCH" : "NO DATA"), gpsValid ? gpsSats : gpsInView);
+  panelRow(g, rx, ry, rw, "GPS", b, gcol);
   if (gpsValid) snprintf(b, sizeof(b), "%.5f", gpsLat); else snprintf(b, sizeof(b), "--");
   panelRow(g, rx, ry, rw, "LAT", b, UI_TEXT);
   if (gpsValid) snprintf(b, sizeof(b), "%.5f", gpsLng); else snprintf(b, sizeof(b), "--");
   panelRow(g, rx, ry, rw, "LON", b, UI_TEXT);
-  snprintf(b, sizeof(b), "G%d  %lu", gpsPinsSwapped ? gpsTxPin : gpsRxPin, (unsigned long)gpsBaudNow);
-  panelRow(g, rx, ry, rw, "RX PIN / BAUD", b, UI_DIM);
+  snprintf(b, sizeof(b), "G%d %lu", gpsPinsSwapped ? gpsTxPin : gpsRxPin, (unsigned long)gpsBaudNow);
+  panelRow(g, rx, ry, rw, "PORT", b, UI_DIM);
   y1 += gh + gap;
 
   if (!land) return;   // the portrait strip is only 320 px tall
@@ -7981,7 +7992,7 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   // run
   if (y1 + 48 + 3 * PANEL_ROW + 8 > h - pad) return;
   panelCard(g, x0, y1, colW, 3, wardriveActive ? "RECORDING" : "RUN", wardriveActive ? C_BAD : UI_MUTE);
-  ry = y1 + 48; rx = x0 + 18;
+  ry = y1 + 48; rx = x0 + 14;
   if (wardriveActive) {
     unsigned long t = (millis() - wdStartMs) / 1000;
     snprintf(b, sizeof(b), "%lu:%02lu:%02lu", t / 3600, (t / 60) % 60, t % 60);
