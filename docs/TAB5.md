@@ -2,7 +2,17 @@
 
 `src/SKIrf_WARDRIVER_TAB5/` is a port of the NM-CYD-C5 firmware to the M5Stack Tab5, kept level with the CYD build (currently **Beta 2, 0.2.0-beta.2**). Every screen, the WiGLE 1.6 CSV writer, the uploads, the web portal, Pro mode and **cluster mode (Core / Node / Solo)** come across.
 
-## Current build: 2.4 GHz + BLE, GPS on G38/G37
+## Current build: dual band with a C5 on M5-Bus G47/G48, GPS on G38/G37
+
+| C5 dev board | Tab5 M5-Bus |
+|---|---|
+| GPIO 4 | pin 23, **G47** (Tab5 TX) |
+| GPIO 5 | pin 22, **G48** (Tab5 RX) |
+| G | pin 1 (GND) |
+
+The Tab5 tries both wire orders, so swapped wires still link. Power the C5 from USB, or from M5-Bus pin 28 (5V) to its 5V pin. Flash it with `SKIrf_C5_RADIO` built with `SKIRF_C5R_CYD_SCREEN 0`. To build for a Tab5 with no C5, set `SKIRF_TAB5_5GHZ 0`.
+
+### Without a C5 (`SKIRF_TAB5_5GHZ 0`)
 
 The firmware in `firmware/` and the default source setting (`SKIRF_TAB5_5GHZ 0`) are for a **Tab5 on its own**: the C6 sweeps 2.4 GHz and BLE, and every 5 GHz item is gone from the UI. Cluster mode needs the C5 (see below), so it is unavailable in this build. Set `SKIRF_TAB5_5GHZ 1` and wire a C5 to bring both back.
 

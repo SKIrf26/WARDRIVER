@@ -12,9 +12,10 @@
  *  The Tab5's own radio (ESP32-C6) is 2.4 GHz only. Flash this onto any ESP32-C5 board
  *  (the NM-CYD-C5 works: its GPS connector becomes the link) and wire it to the Tab5:
  *
- *      Tab5 Ext.Port G49 (TX)  ->  C5 LINK_RX   (CYD: GPS header pin 4)
- *      Tab5 Ext.Port G50 (RX)  <-  C5 LINK_TX   (CYD: GPS header pin 5)
- *      Tab5 GND                --  C5 GND
+ *      Tab5 M5-Bus pin 23, G47 (TX)  ->  C5 GPIO 4 (LINK_RX)   (CYD: GPS header pin 4)
+ *      Tab5 M5-Bus pin 22, G48 (RX)  <-  C5 GPIO 5 (LINK_TX)   (CYD: GPS header pin 5)
+ *      Tab5 GND (M5-Bus pin 1)        --  C5 GND
+ *  (The Tab5 tries both wire orders, so swapped wires still link.)
  *      Power the C5 from its own USB-C (the Tab5's USB-A port works).
  *
  *  The Tab5 asks for a sweep; this board runs it on the channels asked for (normally
@@ -36,8 +37,8 @@
 #include <esp_now.h>
 
 #define C5R_FW            "1.1"     // 1.1: ESP-NOW bridge for cluster mode
-#define LINK_RX           4        // from the Tab5's TX (G49)
-#define LINK_TX           5        // to the Tab5's RX (G50)
+#define LINK_RX           4        // from the Tab5's TX (M5-Bus G47)
+#define LINK_TX           5        // to the Tab5's RX (M5-Bus G48)
 #define LINK_BAUD         921600
 #define C5R_COUNTRY       "US"     // changed by the Tab5 ($CC) at start-up
 #ifndef SKIRF_C5R_CYD_SCREEN

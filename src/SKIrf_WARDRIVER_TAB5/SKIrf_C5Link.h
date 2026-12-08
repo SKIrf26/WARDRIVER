@@ -54,6 +54,7 @@ public:
     _rx = rxPin; _tx = txPin;
     _ser.setRxBufferSize(16384);
     _ser.begin(SKIRF_C5_BAUD, SERIAL_8N1, rxPin, txPin);
+    _swapAt = millis();
     if (!_task) xTaskCreate(taskThunk, "c5link", 4096, this, 4, &_task);
     send("$PING");
   }
@@ -135,7 +136,7 @@ private:
   C5Ap* _aps = nullptr;
   volatile int _n = 0;
   volatile bool _done = false, _scanning = false;
-  volatile unsigned long _lastHello = 0, _scanAt = 0, _lastPing = 0;
+  volatile unsigned long _lastHello = 0, _scanAt = 0, _lastPing = 0, _swapAt = 0;
   volatile uint32_t _sweeps = 0, _lastCount = 0, _bad = 0;
   int _rx = -1, _tx = -1;
   char _fw[24] = "";
@@ -181,6 +182,17 @@ private:
     }
     unsigned long now = millis();
     if (!_scanning && now - _lastPing > 2000) { _lastPing = now; send("$PING"); }
+    // Nothing heard yet: the two wires may be the other way round. Swap every 3 s until the
+    // C5 answers, then keep that order.
+    if (!_lastHello && now - _swapAt > 3000) {
+      _swapAt = now;
+      int t = _rx; _rx = _tx; _tx = t;
+      _ser.end();
+      _ser.setRxBufferSize(16384);
+      _ser.begin(SKIRF_C5_BAUD, SERIAL_8N1, _rx, _tx);
+      _len = 0;
+      send("$PING");
+    }
     if (_scanning && now - _scanAt > 20000) { lock(); _scanning = false; _done = true; unlock(); snprintf(_err, sizeof(_err), "sweep timeout"); }
   }
 

@@ -28,7 +28,7 @@
  *  GPS     PORT.A Grove (G53 / G54) or G37 / G38, found by itself either way round;
  *          PORT.A 5 V switched on by M5.Power.setExtOutput
  *  Serial  over the USB-C port: build with "USB CDC On Boot: Enabled"
- *  C5 link Ext.Port G49 = TX to the C5, G50 = RX from the C5 (SKIRF_C5_TX / _RX)
+ *  C5 link M5-Bus G47 (pin 23) / G48 (pin 22) to the C5's GPIO 4 / 5, either way round
  *  SD      SPI on the microSD slot: SCK 43  MOSI 44  MISO 39  CS 42
  * ============================================================
  */
@@ -85,7 +85,7 @@
 // 5 GHz: an ESP32-C5 on a UART (src/SKIrf_C5_RADIO) adds 5 GHz and the cluster's ESP-NOW.
 // 0 = Tab5 on its own: 2.4 GHz + BLE, no 5 GHz anywhere in the UI, no cluster radio.
 #ifndef SKIRF_TAB5_5GHZ
-#define SKIRF_TAB5_5GHZ 0
+#define SKIRF_TAB5_5GHZ 1
 #endif
 #define WD_BANDS (SKIRF_TAB5_5GHZ ? 3 : 2)
 #if SKIRF_TAB5_5GHZ
@@ -94,8 +94,8 @@
 #define SKIRF_TAB5_BOARD "ESP32-P4+C6"
 #endif
 // 5 GHz radio link (ESP32-C5 running src/SKIrf_C5_RADIO). Side Ext.Port header.
-#define SKIRF_C5_TX 49    // Tab5 TX -> C5 RX
-#define SKIRF_C5_RX 50    // Tab5 RX <- C5 TX
+#define SKIRF_C5_TX 47    // M5-Bus pin 23: Tab5 TX -> C5 RX (GPIO 4)
+#define SKIRF_C5_RX 48    // M5-Bus pin 22: Tab5 RX <- C5 TX (GPIO 5); the link swaps them if needed
 #define CAL_FILE   "/wardriver_cal.json"
 
 // ---------- Pins and types ----------
@@ -965,7 +965,7 @@ void saveGpsPinsAndRestart() {
     tft.setFont(F_XS);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
     tft.drawString("Avoid 8-15 (Wi-Fi) 31/32 (I2C)", tft.width()/2, tft.height()/2 + 8);
-    tft.drawString("39-44 (SD) 49/50 (C5 link)", tft.width()/2, tft.height()/2 + 24);
+    tft.drawString("39-44 (SD) 47/48 (C5 link)", tft.width()/2, tft.height()/2 + 24);
     delay(2500);
     drawGpsPinsScreen();
     return;
