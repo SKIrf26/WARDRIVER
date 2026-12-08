@@ -23,7 +23,7 @@
  *    SKIrf_Icons.h                (Material Design icon masks)
  *    SKIrf_Fonts.h                (Saira Semi Condensed smooth fonts, SIL OFL 1.1)
  *
- *  Libraries: M5Unified, M5GFX (not LovyanGFX), TinyGPSPlus, ArduinoJson
+ *  Libraries: M5Unified, M5GFX (not SkiGfx), TinyGPSPlus, ArduinoJson
  *
  *  GPS     PORT.A Grove (G53 / G54), 5 V switched on by M5.Power.setExtOutput
  *  C5 link Ext.Port G49 = TX to the C5, G50 = RX from the C5 (SKIRF_C5_TX / _RX)
@@ -108,7 +108,7 @@ struct Blip { uint8_t ang, rad, kind; unsigned long t; };
 struct HomeGeo { Rect scope, lane, primary, sec[3]; bool land; };
 struct SetRow { const char* label; int8_t action; int8_t icon; };
 struct DragState { bool down, drag; int x0, y0, s0; unsigned long last; };
-typedef std::function<void(LovyanGFX&, int idx, int x, int y, int w, int h)> RowFn;
+typedef std::function<void(SkiGfx&, int idx, int x, int y, int w, int h)> RowFn;
 struct StatLine { const char* lab; char val[28]; uint16_t col; };
 struct GpsGeom { Rect card[6]; Rect compass; Rect sig; };
 struct WdLayout { Rect status, hero, band[3], prog, gps, lane, side, btnMain, btnHome; bool land; };
@@ -137,6 +137,20 @@ void initFonts() {
   fwXL = lgfx::PointerWrapper(VLW_XL, sizeof(VLW_XL)); fntXL.loadFont(&fwXL);
   fwDS = lgfx::PointerWrapper(VLW_DS, sizeof(VLW_DS)); fntDS.loadFont(&fwDS);
   fwDK = lgfx::PointerWrapper(VLW_DK, sizeof(VLW_DK)); fntDK.loadFont(&fwDK);
+  // Tab5: native-resolution twins of every font (SKIrf_Tab5Native.h)
+  static lgfx::PointerWrapper nw[9];
+  static lgfx::VLWfont nf[9];
+  struct { const uint8_t* d; size_t n; const lgfx::IFont* logical; } tw[9] = {
+    {VLWN_XS, sizeof(VLWN_XS), F_XS}, {VLWN_S, sizeof(VLWN_S), F_S}, {VLWN_M, sizeof(VLWN_M), F_M},
+    {VLWN_L, sizeof(VLWN_L), F_L}, {VLWN_XL, sizeof(VLWN_XL), F_XL}, {VLWN_DS, sizeof(VLWN_DS), F_DS},
+    {VLWN_DK, sizeof(VLWN_DK), F_DK}, {VLWN_ORB24, sizeof(VLWN_ORB24), &fonts::Orbitron_Light_24},
+    {VLWN_ORB32, sizeof(VLWN_ORB32), &fonts::Orbitron_Light_32},
+  };
+  for (int i = 0; i < 9; i++) {
+    nw[i] = lgfx::PointerWrapper(tw[i].d, tw[i].n);
+    nf[i].loadFont(&nw[i]);
+    skiFontPair(tw[i].logical, &nf[i]);
+  }
   fontsReady = true;
 }
 
@@ -609,22 +623,9 @@ const SkiIcon* iconSet(int size) {
   return ICONS_14;
 }
 // Draw icon `id` with its top-left at x,y, anti-aliased against `bg`.
-void drawIconOn(LovyanGFX &g, int id, int size, int x, int y, uint16_t fg, uint16_t bg) {
+void drawIconOn(SkiGfx &g, int id, int size, int x, int y, uint16_t fg, uint16_t bg) {
   if (id < 0 || id >= ICON_COUNT) return;
-  const SkiIcon &ic = iconSet(size)[id];
-  int n = ic.n;
-  uint16_t lut[16];
-  for (int a = 0; a < 16; a++) lut[a] = blend565(bg, fg, (uint8_t)(a * 17));
-  g.startWrite();
-  for (int j = 0; j < n; j++) {
-    for (int i = 0; i < n; i++) {
-      int k = j * n + i;
-      uint8_t b = ic.a[k >> 1];
-      uint8_t a = (k & 1) ? (b & 0x0F) : (b >> 4);
-      if (a) g.drawPixel(x + i, y + j, lut[a]);
-    }
-  }
-  g.endWrite();
+  g.drawIconMask(id, iconSet(size)[id].n, x, y, fg, bg);   // Tab5: native-resolution mask
 }
 void drawIcon(int id, int size, int x, int y, uint16_t fg, uint16_t bg) {
   drawIconOn(tft, id, size, x, y, fg, bg);
@@ -677,7 +678,7 @@ void uiDrawLabel(int cx, int cy, int maxW, const char* label,
 }
 
 // Rounded card with a soft top highlight and optional accent rail
-void uiCardOn(LovyanGFX &g, int x, int y, int w, int h, uint16_t border, bool rail, uint16_t fill) {
+void uiCardOn(SkiGfx &g, int x, int y, int w, int h, uint16_t border, bool rail, uint16_t fill) {
   (void)rail;
   // Emphasis (accent "border") is shown as a lifted surface, not an outline
   bool lift = (border == getAccent() || border == C_GREEN);
@@ -2643,7 +2644,7 @@ void performScan() {
 // Each lane is rendered into an offscreen canvas and pushed in one SPI burst:
 // no flicker, no erase trails, and nothing ever paints over the UI.
 
-LGFX_Sprite laneCanvas(&tft);
+SkiCanvas laneCanvas(&tft);
 Lane lanes[2];
 unsigned long laneLastFrame = 0;
 
@@ -2715,7 +2716,7 @@ void laneSetupActor(Lane &L) {
 }
 
 // ---------- Sprite blit (4-bit palette, optional body recolour) ----------
-void blitSkiSprite(LovyanGFX &g, const SkiSprite &s, int frame, int dx, int dy, bool faceRight, uint16_t body) {
+void blitSkiSprite(SkiGfx &g, const SkiSprite &s, int frame, int dx, int dy, bool faceRight, uint16_t body) {
   uint16_t pal[16];
   for (int i = 0; i < 16; i++) pal[i] = C565x(s.pal[i]);
   if ((s.flags & SPR_RECOLOR) && body) {
@@ -2740,7 +2741,7 @@ void blitSkiSprite(LovyanGFX &g, const SkiSprite &s, int frame, int dx, int dy, 
         if (runIdx && runStart >= 0) {
           int len = x - runStart;
           int px = faceRight ? (dx + runStart) : (dx + s.w - x);
-          g.drawFastHLine(px, dy + y, len, pal[runIdx]);
+          g.fillRect(px, dy + y, len, 1, pal[runIdx]);   // exact 3x on the Tab5
         }
         runIdx = idx;
         runStart = x;
@@ -2751,7 +2752,7 @@ void blitSkiSprite(LovyanGFX &g, const SkiSprite &s, int frame, int dx, int dy, 
 
 
 // ---------- Scene backgrounds ----------
-void laneDrawRoad(LovyanGFX &g, Lane &L, int groundY) {
+void laneDrawRoad(SkiGfx &g, Lane &L, int groundY) {
   g.fillScreen(TFT_BLACK);
   uint16_t edge = blend565(TFT_BLACK, getAccent(), 60);
   g.drawFastHLine(0, groundY + 1, L.w, blend565(TFT_BLACK, UI_LINE, 200));
@@ -2769,7 +2770,7 @@ void laneDrawRoad(LovyanGFX &g, Lane &L, int groundY) {
 // ---------- One frame ----------
 void laneRender(Lane &L) {
   if (!laneCanvasFor(L.w, L.h)) return;
-  LGFX_Sprite &g = laneCanvas;
+  SkiCanvas &g = laneCanvas;
   LaneActor &a = L.a;
   int groundY = L.h - 4;
   laneDrawRoad(g, L, groundY);
@@ -2922,8 +2923,8 @@ bool settingsIconHit(int tx, int ty, int &outIndex) {
 
 // Paint a region through an offscreen canvas (flicker-free). Falls back to
 // drawing straight on the panel if the canvas can't be allocated.
-void paintRegion(int x, int y, int w, int h, std::function<void(LovyanGFX&, int, int)> fn) {
-  LGFX_Sprite c(&tft);
+void paintRegion(int x, int y, int w, int h, std::function<void(SkiGfx&, int, int)> fn) {
+  SkiCanvas c(&tft);
   c.setColorDepth(16);
   bool ok = (w > 0 && h > 0) && c.createSprite(w, h);
   if (!ok && w > 0 && h > 0) { c.setPsram(true); ok = c.createSprite(w, h); }
@@ -3001,7 +3002,7 @@ Blip scopeBlips[28];
 uint8_t scopeBlipHead = 0;
 bool scopeOn = false;
 Rect scopeRect = { 0, 0, 0, 0 };
-LGFX_Sprite scopeCanvas(&tft);
+SkiCanvas scopeCanvas(&tft);
 unsigned long scopeLastFrame = 0;
 
 void scopeAddBlip(const char* mac, int rssi, uint8_t kind) {
@@ -3027,7 +3028,7 @@ void scopeRender() {
     scopeCanvas.setPsram(false);
     if (!scopeCanvas.createSprite(S, S)) { scopeCanvas.setPsram(true); if (!scopeCanvas.createSprite(S, S)) return; }
   }
-  LGFX_Sprite &g = scopeCanvas;
+  SkiCanvas &g = scopeCanvas;
   uint16_t acc = getAccent();
   int c = S / 2, R = S / 2 - 3;
   unsigned long now = millis();
@@ -3262,7 +3263,7 @@ void drawWdModeScreen() {
     uint16_t body = wdgwTheme ? wdgwChrome : (getAccent());
     int pw = land ? w - 12 : 92, ph = land ? 50 : h - 12;
     int px = x + 6, py = y + 6;
-    paintRegion(px, py, pw, ph, [&](LovyanGFX &g, int bx, int by) {
+    paintRegion(px, py, pw, ph, [&](SkiGfx &g, int bx, int by) {
       g.fillRect(bx, by, pw, ph, fill);
       g.drawFastHLine(bx + 6, by + ph - 6, pw - 12, blend565(fill, TFT_WHITE, 30));
       blitSkiSprite(g, *s, 0, bx + (pw - s->w) / 2, by + ph - 6 - s->h + 1, true, body);
@@ -3380,7 +3381,7 @@ uint16_t wdStatusColor() {
   return C_OK;
 }
 
-void wdDrawStatus(LovyanGFX &g, int bx, int by, int w, int h) {
+void wdDrawStatus(SkiGfx &g, int bx, int by, int w, int h) {
   uint16_t sc = wdStatusColor();
   bool blink = (millis() / 450) & 1;
   int cy = by + h / 2;
@@ -3408,7 +3409,7 @@ void wdDrawStatus(LovyanGFX &g, int bx, int by, int w, int h) {
   g.drawString(t, bx + w, cy);
 }
 
-void wdDrawHero(LovyanGFX &g, int bx, int by, int w, int h, bool land) {
+void wdDrawHero(SkiGfx &g, int bx, int by, int w, int h, bool land) {
   char n[16];
   fmtNum(sessionUnique(), n, sizeof(n));
   g.setTextDatum(TL_DATUM);
@@ -3443,7 +3444,7 @@ void wdDrawHero(LovyanGFX &g, int bx, int by, int w, int h, bool land) {
   g.drawString("last sweep", bx + w - 14, py + ph + 4);
 }
 
-void wdDrawBand(LovyanGFX &g, int bx, int by, int w, int h, int i) {
+void wdDrawBand(SkiGfx &g, int bx, int by, int w, int h, int i) {
   const char* lab[3] = { "2.4 GHz", "5 GHz", w >= 66 ? "Bluetooth" : "BLE" };
   const uint16_t col[3] = { C_W24, C_W5, C_BLE };
   long tot[3] = { sessionWifi24Total, sessionWifi5Total, sessionBleTotal };
@@ -3476,7 +3477,7 @@ void wdDrawBand(LovyanGFX &g, int bx, int by, int w, int h, int i) {
   }
 }
 
-void wdDrawProgress(LovyanGFX &g, int bx, int by, int w, int h) {
+void wdDrawProgress(SkiGfx &g, int bx, int by, int w, int h) {
   g.fillRect(bx, by, w, h, UI_CARD);
   if (!wardriveActive) return;
   float p = 0;
@@ -3503,7 +3504,7 @@ void wdDrawProgress(LovyanGFX &g, int bx, int by, int w, int h) {
   if (fw > 0) g.fillRect(bx, by, fw, h, c);
 }
 
-void wdDrawGps(LovyanGFX &g, int bx, int by, int w, int h) {
+void wdDrawGps(SkiGfx &g, int bx, int by, int w, int h) {
   uint16_t col = gpsValid ? C_OK : (gpsSats > 0 ? C_NEW : UI_DIM);
   int cy = by + h / 2;
   g.fillCircle(bx + 3, cy, 3, col);
@@ -3526,7 +3527,7 @@ void wdDrawGps(LovyanGFX &g, int bx, int by, int w, int h) {
   }
 }
 
-void wdDrawSide(LovyanGFX &g, int bx, int by, int w, int h) {
+void wdDrawSide(SkiGfx &g, int bx, int by, int w, int h) {
   char b[24];
   g.setFont(F_XS);
   g.setTextDatum(TL_DATUM);
@@ -3544,7 +3545,7 @@ void wdDrawSide(LovyanGFX &g, int bx, int by, int w, int h) {
 }
 
 void drawLastHits(int x, int y, int w, int maxRows) {
-  paintRegion(x, y, w, maxRows * 14 + 2, [&](LovyanGFX &g, int bx, int by) {
+  paintRegion(x, y, w, maxRows * 14 + 2, [&](SkiGfx &g, int bx, int by) {
     g.setFont(F_XS);
     g.setTextDatum(TL_DATUM);
     if (proHitN == 0) {
@@ -3586,14 +3587,14 @@ void wdDrawButtons(bool force) {
 
 void wdPaintDynamic(bool all) {
   WdLayout L; wdLayout(L);
-  paintRegion(L.status.x, L.status.y, L.status.w, L.status.h, [&](LovyanGFX &g, int bx, int by) { wdDrawStatus(g, bx, by, L.status.w, L.status.h); });
-  paintRegion(L.prog.x, L.prog.y, L.prog.w, L.prog.h, [&](LovyanGFX &g, int bx, int by) { wdDrawProgress(g, bx, by, L.prog.w, L.prog.h); });
+  paintRegion(L.status.x, L.status.y, L.status.w, L.status.h, [&](SkiGfx &g, int bx, int by) { wdDrawStatus(g, bx, by, L.status.w, L.status.h); });
+  paintRegion(L.prog.x, L.prog.y, L.prog.w, L.prog.h, [&](SkiGfx &g, int bx, int by) { wdDrawProgress(g, bx, by, L.prog.w, L.prog.h); });
   if (!all) return;
-  paintRegion(L.hero.x, L.hero.y, L.hero.w, L.hero.h, [&](LovyanGFX &g, int bx, int by) { wdDrawHero(g, bx, by, L.hero.w, L.hero.h, L.land); });
+  paintRegion(L.hero.x, L.hero.y, L.hero.w, L.hero.h, [&](SkiGfx &g, int bx, int by) { wdDrawHero(g, bx, by, L.hero.w, L.hero.h, L.land); });
   for (int i = 0; i < 3; i++)
-    paintRegion(L.band[i].x, L.band[i].y, L.band[i].w, L.band[i].h, [&](LovyanGFX &g, int bx, int by) { wdDrawBand(g, bx, by, L.band[i].w, L.band[i].h, i); });
-  paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](LovyanGFX &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
-  if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](LovyanGFX &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
+    paintRegion(L.band[i].x, L.band[i].y, L.band[i].w, L.band[i].h, [&](SkiGfx &g, int bx, int by) { wdDrawBand(g, bx, by, L.band[i].w, L.band[i].h, i); });
+  paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](SkiGfx &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
+  if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](SkiGfx &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
   if (proMode) {
     if (L.land) drawLastHits(L.lane.x + 2, L.lane.y + 4, L.lane.w - 4, 4);
     else drawLastHits(L.lane.x + 10, L.lane.y + 1, L.lane.w - 20, 3);
@@ -3632,8 +3633,8 @@ void wdUiTick() {
   if (now - lastGpsPaint > 1000) {
     lastGpsPaint = now;
     WdLayout L; wdLayout(L);
-    paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](LovyanGFX &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
-    if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](LovyanGFX &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
+    paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](SkiGfx &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
+    if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](SkiGfx &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
   }
   if (wdStopArmMs && now - wdStopArmMs >= 3000) { wdStopArmMs = 0; }
   wdDrawButtons(false);
@@ -3893,7 +3894,7 @@ void gpsCardValue(int i, char* v, size_t n, uint16_t &col) {
   }
 }
 
-void gpsDrawCard(LovyanGFX &g, int bx, int by, int w, int h, int i) {
+void gpsDrawCard(SkiGfx &g, int bx, int by, int w, int h, int i) {
   static const char* lab[6] = { "Satellites", "Fix", "Altitude", "Speed", "Latitude", "Longitude" };
   const char* lab0 = (i == 0 && gpsInView > 0 && !gpsValid) ? "Used / in view" : lab[i];
   char v[24]; uint16_t col;
@@ -3925,7 +3926,7 @@ void gpsDrawCard(LovyanGFX &g, int bx, int by, int w, int h, int i) {
 
 double gpsSmoothCourse = 0;
 
-void gpsDrawCompass(LovyanGFX &g, int bx, int by, int w, int h) {
+void gpsDrawCompass(SkiGfx &g, int bx, int by, int w, int h) {
   int r = min(w, h) / 2 - 10;
   int cx = bx + w / 2, cy = by + h / 2;
   uint16_t acc = getAccent();
@@ -3971,7 +3972,7 @@ void gpsDrawCompass(LovyanGFX &g, int bx, int by, int w, int h) {
   g.fillCircle(cx, cy, 2, TFT_WHITE);
 }
 
-void gpsDrawSig(LovyanGFX &g, int bx, int by, int w, int h) {
+void gpsDrawSig(SkiGfx &g, int bx, int by, int w, int h) {
   bool land = tft.width() > tft.height();
   char b[24];
   bool moving = gpsValid && gpsSpeed >= 0.6;
@@ -4029,8 +4030,8 @@ void drawGPSScreen() {
   drawTitleBar("GPS");
   GpsGeom G; gpsLayout(G);
   for (int i = 0; i < 6; i++) gpsDrawCard(tft, G.card[i].x, G.card[i].y, G.card[i].w, G.card[i].h, i);
-  paintRegion(G.sig.x, G.sig.y, G.sig.w, G.sig.h, [&](LovyanGFX &g, int bx, int by) { gpsDrawSig(g, bx, by, G.sig.w, G.sig.h); });
-  paintRegion(G.compass.x, G.compass.y, G.compass.w, G.compass.h, [&](LovyanGFX &g, int bx, int by) { gpsDrawCompass(g, bx, by, G.compass.w, G.compass.h); });
+  paintRegion(G.sig.x, G.sig.y, G.sig.w, G.sig.h, [&](SkiGfx &g, int bx, int by) { gpsDrawSig(g, bx, by, G.sig.w, G.sig.h); });
+  paintRegion(G.compass.x, G.compass.y, G.compass.w, G.compass.h, [&](SkiGfx &g, int bx, int by) { gpsDrawCompass(g, bx, by, G.compass.w, G.compass.h); });
   drawBackButton("HOME");
 }
 
@@ -4046,7 +4047,7 @@ void updateGPSScreen() {
     String key = String(v) + (i == 0 ? String(satsToBars(gpsValid ? gpsSats : max(gpsSats, gpsInView / 2))) : String(""));
     if (key == last[i]) continue;
     last[i] = key;
-    paintRegion(G.card[i].x, G.card[i].y, G.card[i].w, G.card[i].h, [&](LovyanGFX &g, int bx, int by) { gpsDrawCard(g, bx, by, G.card[i].w, G.card[i].h, i); });
+    paintRegion(G.card[i].x, G.card[i].y, G.card[i].w, G.card[i].h, [&](SkiGfx &g, int bx, int by) { gpsDrawCard(g, bx, by, G.card[i].w, G.card[i].h, i); });
   }
   bool moving = gpsValid && gpsSpeed >= 0.6;
   int cKey = moving ? (int)(gpsCourse / 3) : -1;
@@ -4056,11 +4057,11 @@ void updateGPSScreen() {
            + (gpsMovedMs ? (int)((millis() - gpsMovedMs) / 400) * 29 : 0) + (WiFi.getMode() != WIFI_OFF ? 31 : 0);
   if (cKey != lastCourse || moving) {
     lastCourse = cKey;
-    paintRegion(G.compass.x, G.compass.y, G.compass.w, G.compass.h, [&](LovyanGFX &g, int bx, int by) { gpsDrawCompass(g, bx, by, G.compass.w, G.compass.h); });
+    paintRegion(G.compass.x, G.compass.y, G.compass.w, G.compass.h, [&](SkiGfx &g, int bx, int by) { gpsDrawCompass(g, bx, by, G.compass.w, G.compass.h); });
   }
   if (sKey != lastSig) {
     lastSig = sKey;
-    paintRegion(G.sig.x, G.sig.y, G.sig.w, G.sig.h, [&](LovyanGFX &g, int bx, int by) { gpsDrawSig(g, bx, by, G.sig.w, G.sig.h); });
+    paintRegion(G.sig.x, G.sig.y, G.sig.w, G.sig.h, [&](SkiGfx &g, int bx, int by) { gpsDrawSig(g, bx, by, G.sig.w, G.sig.h); });
   }
 }
 
@@ -4100,7 +4101,7 @@ void listPaint(int top, int bot, int rowH, int count, int &scroll, RowFn row) {
   int contentH = count * rowH;
   int maxS = max(0, contentH - vh);
   scroll = constrain(scroll, 0, maxS);
-  paintRegion(0, top, w, vh, [&](LovyanGFX &g, int bx, int by) {
+  paintRegion(0, top, w, vh, [&](SkiGfx &g, int bx, int by) {
     int first = scroll / rowH;
     for (int i = first; i < count; i++) {
       int y = by + i * rowH - scroll;
@@ -4167,7 +4168,7 @@ void themeGeom(int &top, int &bot) { top = 54; bot = tft.height() - 46; }
 
 void themePaintList() {
   int top, bot; themeGeom(top, bot);
-  listPaint(top, bot, 44, colorCount, colorScroll, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+  listPaint(top, bot, 44, colorCount, colorScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
     bool selected = (i == 8) ? wdgwTheme : (!wdgwTheme && accentColor == colorOptions[i]);
     uint16_t fill = selected ? uiRaisedFill() : uiCardFill();
     int rh = h - 6;
@@ -4210,7 +4211,7 @@ void filesListGeom(int &top, int &bot, int &rowH) { top = 70; bot = tft.height()
 void filesPaintList() {
   int top, bot, rowH; filesListGeom(top, bot, rowH);
   if (fileBrowserCount == 0) {
-    paintRegion(0, top, tft.width(), bot - top, [&](LovyanGFX &g, int bx, int by) {
+    paintRegion(0, top, tft.width(), bot - top, [&](SkiGfx &g, int bx, int by) {
       g.setFont(F_S);
       g.setTextDatum(MC_DATUM);
       g.setTextColor(UI_DIM, TFT_BLACK);
@@ -4218,7 +4219,7 @@ void filesPaintList() {
     });
     return;
   }
-  listPaint(top, bot, rowH, fileBrowserCount, filesScrollPx, [&](LovyanGFX &g, int row, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, fileBrowserCount, filesScrollPx, [&](SkiGfx &g, int row, int x, int y, int w, int h) {
     bool sel = fileSelected[row];
     uint16_t bg = sel ? uiRaisedFill() : uiCardFill();
     int rh = h - 4;
@@ -4286,7 +4287,7 @@ DragState wifiDrag = {};
 int wifiScrollPx = 0;
 void wifiListGeom(int &top, int &bot, int &rowH) { top = 54; bot = tft.height() - 48; rowH = 40; }
 
-void drawRssiBarsOn(LovyanGFX &g, int x, int y, int rssi, uint16_t bg) {
+void drawRssiBarsOn(SkiGfx &g, int x, int y, int rssi, uint16_t bg) {
   int lvl = rssi >= -55 ? 4 : (rssi >= -67 ? 3 : (rssi >= -78 ? 2 : 1));
   for (int k = 0; k < 4; k++) {
     int bh = 3 + k * 3;
@@ -4297,7 +4298,7 @@ void drawRssiBarsOn(LovyanGFX &g, int x, int y, int rssi, uint16_t bg) {
 void wifiPaintList() {
   int top, bot, rowH; wifiListGeom(top, bot, rowH);
   if (wifiScanCount == 0) {
-    paintRegion(0, top, tft.width(), bot - top, [&](LovyanGFX &g, int bx, int by) {
+    paintRegion(0, top, tft.width(), bot - top, [&](SkiGfx &g, int bx, int by) {
       g.setFont(F_S);
       g.setTextDatum(MC_DATUM);
       g.setTextColor(UI_DIM, TFT_BLACK);
@@ -4308,7 +4309,7 @@ void wifiPaintList() {
     });
     return;
   }
-  listPaint(top, bot, rowH, wifiScanCount, wifiScrollPx, [&](LovyanGFX &g, int idx, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, wifiScanCount, wifiScrollPx, [&](SkiGfx &g, int idx, int x, int y, int w, int h) {
     uint16_t fill = uiCardFill();
     int rh = h - 6;
     g.fillRoundRect(x, y + 3, w, rh, rh / 2, fill);
@@ -4363,7 +4364,7 @@ void discGeom(int &top, int &bot, int &rowH) { top = 54; bot = tft.height() - 46
 
 void discPaintList() {
   int top, bot, rowH; discGeom(top, bot, rowH);
-  listPaint(top, bot, rowH, DISC_N, discScrollPx, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, DISC_N, discScrollPx, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
     if (!DISC_LINES[i][0]) return;
     g.setFont(F_XS);
     g.setTextDatum(ML_DATUM);
@@ -4424,7 +4425,7 @@ void statsGeom(int &top, int &bot, int &rowH) { top = 54; bot = tft.height() - 4
 
 void statsPaintList() {
   int top, bot, rowH; statsGeom(top, bot, rowH);
-  listPaint(top, bot, rowH, statN, gameStatsScroll, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, statN, gameStatsScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
     StatLine &L = statLines[i];
     uint16_t bg = uiCardFill();
     int rh = h - 6;
@@ -4513,7 +4514,7 @@ void proRowText(int i, const char* &lab, char* val, size_t n) {
 
 void proPaintList() {
   int top, bot, rowH; proGeom(top, bot, rowH);
-  listPaint(top, bot, rowH, proRowCount, proScroll, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, proRowCount, proScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
     const char* lab; char val[16];
     proRowText(i, lab, val, sizeof(val));
     uint16_t bg = uiCardFill();
@@ -4557,7 +4558,7 @@ void unitRowText(int i, const char* &lab, char* val, size_t n) {
 
 void unitPaintList() {
   int top, bot, rowH; proGeom(top, bot, rowH);
-  listPaint(top, bot, rowH, unitRowCount, unitScroll, [&](LovyanGFX &g, int i, int x, int y, int w, int h) {
+  listPaint(top, bot, rowH, unitRowCount, unitScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
     const char* lab; char val[16];
     unitRowText(i, lab, val, sizeof(val));
     uint16_t bg = uiCardFill();
@@ -5930,7 +5931,7 @@ void settingsDrawList() {
   int w = tft.width();
   int maxS = settingsMaxScroll();
   settingsScroll = constrain(settingsScroll, 0, maxS);
-  paintRegion(0, top, w, bot - top, [&](LovyanGFX &g, int bx, int by) {
+  paintRegion(0, top, w, bot - top, [&](SkiGfx &g, int bx, int by) {
     int y = by - settingsScroll + 2;
     uint16_t acc = getAccent();
     for (int i = 0; i < SET_ROW_N; i++) {
@@ -6917,6 +6918,29 @@ void handleDelete() {
 
 // ---------- Web portal (one page + JSON API; tools/web/portal.html) ----------
 unsigned long portalLastHitMs = 0;          // last request from a browser: keeps the hotspot open while the page is in use
+volatile int apStations = 0;                // phones joined to the hotspot right now
+const unsigned long AP_IDLE_MAX = 600000;   // a joined phone keeps the hotspot up for at most 10 min without using the page
+
+// Phones joining / leaving the hotspot, with the reason a phone was dropped (Serial Monitor)
+void portalApEvent(arduino_event_id_t e, arduino_event_info_t info) {
+  if (e == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
+    apStations++;
+    const uint8_t* m = info.wifi_ap_staconnected.mac;
+    Serial.printf("Portal: phone joined %02X:%02X:%02X:%02X:%02X:%02X (%d on the hotspot)\n", m[0], m[1], m[2], m[3], m[4], m[5], (int)apStations);
+  } else if (e == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
+    if (apStations > 0) apStations--;
+    const uint8_t* m = info.wifi_ap_stadisconnected.mac;
+    Serial.printf("Portal: phone left %02X:%02X:%02X:%02X:%02X:%02X, reason %d (%d on the hotspot)\n", m[0], m[1], m[2], m[3], m[4], m[5],
+                  (int)info.wifi_ap_stadisconnected.reason, (int)apStations);
+  }
+}
+// The hotspot stays up while the page is in use, or while a phone is still joined
+// (a locked phone or a backgrounded browser stops polling) for up to AP_IDLE_MAX.
+bool portalInUse(unsigned long now) {
+  if (portalLastHitMs && now - portalLastHitMs < 20000) return true;
+  unsigned long since = portalLastHitMs ? portalLastHitMs : apStartTime;
+  return apStations > 0 && now - since < AP_IDLE_MAX;
+}
 static inline void portalHit() { portalLastHitMs = millis(); sdBusFree(); }   // handlers touch the card: free the shared SPI bus first
 
 // Uploads started from the portal run on the board: the hotspot has to close so the radio
@@ -7230,16 +7254,18 @@ void startPortalAP() {
   IPAddress subnet(255, 255, 255, 0);
   WiFi.softAPConfig(apIP, gateway, subnet);
 
+  static bool apEvtReady = false;
+  if (!apEvtReady) { WiFi.onEvent(portalApEvent); apEvtReady = true; }
+  apStations = 0;
   bool ok = WiFi.softAP("SKIrf_WARDRIVER", nullptr, 1, 0, 4);
   if (!ok) {
     Serial.println("SoftAP failed");
     apActive = false;
     return;
   }
-  // The GPS antenna sits a few centimetres from the radio and is trying to get its first
-  // fix during this minute: a full-power hotspot right next to it slows that down a lot.
-  // A phone at arm's length does not need more than this.
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  // Tab5: the GPS is on PORT.A, away from the C6's antenna, so the hotspot can run stronger
+  // than the CYD's 8.5 dBm (which dropped phones a few metres away or in a pocket).
+  WiFi.setTxPower(WIFI_POWER_15dBm);
   delay(200);
 
   IPAddress ip = WiFi.softAPIP();
@@ -7275,7 +7301,7 @@ void portalRingGeom(int &cx, int &cy, int &r) {
   else { cx = w / 2; cy = 230; r = 30; }
 }
 
-void portalDrawRing(LovyanGFX &g, int cx, int cy, int r, int secsLeft) {
+void portalDrawRing(SkiGfx &g, int cx, int cy, int r, int secsLeft) {
   uint16_t acc = getAccent();
   g.fillCircle(cx, cy, r + 2, TFT_BLACK);
   g.fillArc(cx, cy, r, r - 6, 0, 360, C565(30, 33, 42));
@@ -7344,7 +7370,7 @@ void portalUpdateSecondsOnly(int secsLeft) {
   int cx, cy, r;
   portalRingGeom(cx, cy, r);
   int s = r * 2 + 6;
-  paintRegion(cx - s / 2, cy - s / 2, s, s, [&](LovyanGFX &g, int bx, int by) {
+  paintRegion(cx - s / 2, cy - s / 2, s, s, [&](SkiGfx &g, int bx, int by) {
     portalDrawRing(g, bx + s / 2, by + s / 2, r, secsLeft);
   });
 }
@@ -7371,7 +7397,7 @@ void tickPortalCountdown() {
 
   unsigned long now = millis();
   // A browser that is still using the page keeps the hotspot open (it polls every 8 s).
-  if (portalLastHitMs && now - portalLastHitMs < 20000 && now - portalStartMs > 1000) portalStartMs = now - 1000;
+  if (portalInUse(now) && now - portalStartMs > 1000) portalStartMs = now - 1000;
   unsigned long elapsed = now - portalStartMs;
 
   // ONLY way out (besides web /return): full 60s timeout
@@ -7449,6 +7475,7 @@ void stopPortalAP() {
   if (!apActive) return;
   WiFi.softAPdisconnect(true);
   apActive = false;
+  apStations = 0;
   if (homeWifiConnected && WiFi.status() == WL_CONNECTED) {
     WiFi.mode(WIFI_STA);
     Serial.println("AP stopped — home WiFi still up");
@@ -7473,9 +7500,10 @@ void handlePortal() {
     return;
   }
   // Auto-stop only when not in UI countdown (tickPortalCountdown owns that)
-  if (apActive && portalLastHitMs && millis() - portalLastHitMs < 20000) apStartTime = millis();
-  if (apActive && !portalCountdownActive &&
-      millis() - apStartTime >= AP_DURATION) {
+  static unsigned long apIdleFrom = 0;
+  if (!apActive) apIdleFrom = 0;
+  else if (portalInUse(millis()) || !apIdleFrom) apIdleFrom = millis();
+  if (apActive && !portalCountdownActive && millis() - apIdleFrom >= AP_DURATION) {
     stopPortalAP();
   }
 }
@@ -7487,25 +7515,29 @@ volatile int tab5BattPct = -1;
 volatile int tab5BattMv = 0;
 volatile bool tab5Charging = false;
 
+// Rows and cards in the app's own typeface (native Saira), matching the main UI.
+static const int PANEL_ROW = 40;
 static void panelRow(M5Canvas& g, int x, int& y, int w, const char* label, const char* value, uint16_t col) {
-  g.setFont(&fonts::FreeSans9pt7b);
-  g.setTextDatum(TL_DATUM);
+  g.setFont(skiNative(F_XS));
+  g.setTextDatum(ML_DATUM);
   g.setTextColor(UI_MUTE);
-  g.drawString(label, x, y);
-  g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextDatum(TR_DATUM);
+  g.drawString(label, x, y + PANEL_ROW / 2);
+  g.setFont(skiNative(F_S));
+  g.setTextDatum(MR_DATUM);
   g.setTextColor(col);
-  g.drawString(value, x + w, y - 4);
-  y += 34;
+  g.drawString(value, x + w, y + PANEL_ROW / 2);
+  y += PANEL_ROW;
 }
 
-static void panelCard(M5Canvas& g, int x, int y, int w, int h, const char* title, uint16_t col) {
-  g.fillRoundRect(x, y, w, h, 12, blend565(TFT_BLACK, col, 22));
-  g.drawRoundRect(x, y, w, h, 12, blend565(TFT_BLACK, col, 120));
-  g.setFont(&fonts::FreeSansBold9pt7b);
-  g.setTextDatum(TL_DATUM);
+static int panelCard(M5Canvas& g, int x, int y, int w, int rows, const char* title, uint16_t col) {
+  int h = 48 + rows * PANEL_ROW + 8;
+  g.fillSmoothRoundRect(x, y, w, h, 18, UI_CARD);
+  g.drawRoundRect(x, y, w, h, 18, blend565(UI_CARD, col, 90));
+  g.setFont(skiNative(F_XS));
+  g.setTextDatum(ML_DATUM);
   g.setTextColor(col);
-  g.drawString(title, x + 14, y + 10);
+  g.drawString(title, x + 18, y + 26);
+  return h;
 }
 
 void drawTab5Panel(M5Canvas& g, int w, int h) {
@@ -7513,87 +7545,82 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   bool land = h > w;                 // tall strip on the right in landscape
   uint16_t acc = getAccent();
   char b[48];
-  int pad = 16;
+  const int pad = 16, gap = 14;
   int colW = land ? w - 2 * pad : (w - 3 * pad) / 2;
   int x0 = pad, y = pad;
+  g.drawFastVLine(0, 0, h, UI_LINE);   // divider from the main UI
 
-  // header
-  g.setFont(&fonts::Orbitron_Light_32);
-  g.setTextDatum(TL_DATUM);
+  // header: wordmark + battery
+  g.setFont(skiNative(&fonts::Orbitron_Light_24));
+  g.setTextDatum(ML_DATUM);
   g.setTextColor(C565(255, 128, 0));
-  g.drawString("SKI", x0, y);
-  g.setTextColor(TFT_WHITE);
-  g.drawString("rf", x0 + g.textWidth("SKI"), y);
-  g.setFont(&fonts::FreeSansBold9pt7b);
-  g.setTextColor(UI_MUTE);
-  g.setTextDatum(TR_DATUM);
-  g.drawString("TAB5  DUAL-BAND", land ? w - pad : w / 2 - pad / 2, y + 12);
-  y += 52;
+  g.drawString("SKI", x0, y + 26);
+  g.setTextColor(UI_TEXT);
+  g.drawString("rf", x0 + g.textWidth("SKI"), y + 26);
+  if (tab5BattPct >= 0) snprintf(b, sizeof(b), "%d%%%s", tab5BattPct, tab5Charging ? " CHG" : "");
+  else snprintf(b, sizeof(b), "USB");
+  g.setFont(skiNative(F_XS));
+  g.setTextDatum(MR_DATUM);
+  g.setTextColor(tab5BattPct >= 0 && tab5BattPct < 15 ? C_BAD : UI_MUTE);
+  g.drawString(b, land ? w - pad : w / 2 - pad / 2, y + 26);
+  y += 52 + gap;
 
-  // radios card
-  int cardH = (unitRole != UNIT_SOLO ? 5 : 4) * 34 + 44;
-  panelCard(g, x0, y, colW, cardH, "RADIOS", acc);
-  int ry = y + 40, rx = x0 + 14, rw = colW - 28;
+  // radios
+  int rr = unitRole != UNIT_SOLO ? 5 : 4;
+  int ch = panelCard(g, x0, y, colW, rr, "RADIOS", acc);
+  int ry = y + 48, rx = x0 + 18, rw = colW - 36;
   const char* st24 = wdWifiFailed ? "FAILED" : (wdLocalScanning ? "SWEEP" : (wardriveActive ? "READY" : "IDLE"));
   snprintf(b, sizeof(b), "%s  %d", st24, sessionWifi24Total);
-  panelRow(g, rx, ry, rw, "2.4 GHz  C6", b, wdWifiFailed ? C_BAD : C_W24);
+  panelRow(g, rx, ry, rw, "2.4 GHZ  C6", b, wdWifiFailed ? C_BAD : C_W24);
   if (c5.linked()) snprintf(b, sizeof(b), "%s  %d", wdC5Scanning ? "SWEEP" : "LINK", sessionWifi5Total);
   else snprintf(b, sizeof(b), c5.everLinked() ? "LOST" : "NO C5");
-  panelRow(g, rx, ry, rw, "5 GHz  C5", b, c5.linked() ? C_W5 : C_WARN);
+  panelRow(g, rx, ry, rw, "5 GHZ  C5", b, c5.linked() ? C_W5 : C_WARN);
   snprintf(b, sizeof(b), "%s  %d", wdBleFailed ? "OFF" : "ON", sessionBleTotal);
   panelRow(g, rx, ry, rw, "BLE  C6", b, wdBleFailed ? C_BAD : C_BLE);
-  if (c5.linked()) snprintf(b, sizeof(b), "fw %s", c5.fw()); else snprintf(b, sizeof(b), "RX%d TX%d", SKIRF_C5_RX, SKIRF_C5_TX);
-  panelRow(g, rx, ry, rw, "C5 link", b, UI_DIM);
   if (unitRole != UNIT_SOLO) {
     if (wardriveActive && meshOn) {
-      if (unitRole == UNIT_CORE) snprintf(b, sizeof(b), "CORE  %d node%s", meshNodeCount(), meshNodeCount() == 1 ? "" : "s");
-      else snprintf(b, sizeof(b), meshNodeLinked() ? "NODE  linked" : "NODE  search");
+      if (unitRole == UNIT_CORE) snprintf(b, sizeof(b), "CORE  %d", meshNodeCount());
+      else snprintf(b, sizeof(b), meshNodeLinked() ? "NODE  LINKED" : "NODE  SEARCH");
     } else snprintf(b, sizeof(b), "%s", unitRole == UNIT_CORE ? "CORE" : "NODE");
-    panelRow(g, rx, ry, rw, "Cluster", b, (wardriveActive && meshFailed) ? C_BAD : acc);
+    panelRow(g, rx, ry, rw, "CLUSTER", b, (wardriveActive && meshFailed) ? C_BAD : acc);
   }
-  y += cardH + pad;
+  if (c5.linked()) snprintf(b, sizeof(b), "FW %s", c5.fw()); else snprintf(b, sizeof(b), "G%d / G%d", SKIRF_C5_TX, SKIRF_C5_RX);
+  panelRow(g, rx, ry, rw, "C5 LINK", b, UI_DIM);
+  y += ch + gap;
 
   // second column in portrait
   int x1 = land ? x0 : x0 + colW + pad;
-  int y1 = land ? y : pad + 52;
+  int y1 = land ? y : pad + 52 + gap;
 
-  // GPS card
-  int gH = 4 * 34 + 44;
+  // GPS
   uint16_t gcol = gpsValid ? C_OK : C_WARN;
-  panelCard(g, x1, y1, colW, gH, "GPS", gcol);
-  ry = y1 + 40; rx = x1 + 14;
-  snprintf(b, sizeof(b), "%s  %d sat", gpsValid ? "FIX" : (gpsChars ? "SEARCH" : "NO DATA"), gpsValid ? gpsSats : gpsInView);
-  panelRow(g, rx, ry, rw, "Status", b, gcol);
+  int gh = panelCard(g, x1, y1, colW, 4, "GPS", gcol);
+  ry = y1 + 48; rx = x1 + 18;
+  snprintf(b, sizeof(b), "%s  %d", gpsValid ? "FIX" : (gpsChars ? "SEARCH" : "NO DATA"), gpsValid ? gpsSats : gpsInView);
+  panelRow(g, rx, ry, rw, "STATUS / SATS", b, gcol);
   if (gpsValid) snprintf(b, sizeof(b), "%.5f", gpsLat); else snprintf(b, sizeof(b), "--");
-  panelRow(g, rx, ry, rw, "Lat", b, UI_TEXT);
+  panelRow(g, rx, ry, rw, "LAT", b, UI_TEXT);
   if (gpsValid) snprintf(b, sizeof(b), "%.5f", gpsLng); else snprintf(b, sizeof(b), "--");
-  panelRow(g, rx, ry, rw, "Lon", b, UI_TEXT);
-  snprintf(b, sizeof(b), "G%d / G%d  %lu", gpsPinsSwapped ? gpsTxPin : gpsRxPin, gpsPinsSwapped ? gpsRxPin : gpsTxPin, (unsigned long)gpsBaudNow);
-  panelRow(g, rx, ry, rw, "PORT.A", b, UI_DIM);
-  y1 += gH + pad;
+  panelRow(g, rx, ry, rw, "LON", b, UI_TEXT);
+  snprintf(b, sizeof(b), "G%d  %lu", gpsPinsSwapped ? gpsTxPin : gpsRxPin, (unsigned long)gpsBaudNow);
+  panelRow(g, rx, ry, rw, "RX PIN / BAUD", b, UI_DIM);
+  y1 += gh + gap;
 
-  if (!land) return;   // portrait strip is only 320 px tall
+  if (!land) return;   // the portrait strip is only 320 px tall
 
-  // run card
-  int uH = 3 * 34 + 44;
-  panelCard(g, x0, y1, colW, uH, wardriveActive ? "RECORDING" : "RUN", wardriveActive ? C_BAD : UI_MUTE);
-  ry = y1 + 40; rx = x0 + 14;
+  // run
+  if (y1 + 48 + 3 * PANEL_ROW + 8 > h - pad) return;
+  panelCard(g, x0, y1, colW, 3, wardriveActive ? "RECORDING" : "RUN", wardriveActive ? C_BAD : UI_MUTE);
+  ry = y1 + 48; rx = x0 + 18;
   if (wardriveActive) {
     unsigned long t = (millis() - wdStartMs) / 1000;
     snprintf(b, sizeof(b), "%lu:%02lu:%02lu", t / 3600, (t / 60) % 60, t % 60);
   } else snprintf(b, sizeof(b), "--");
-  panelRow(g, rx, ry, rw, "Time", b, UI_TEXT);
+  panelRow(g, rx, ry, rw, "TIME", b, UI_TEXT);
   snprintf(b, sizeof(b), "%lu", (unsigned long)rowsLogged);
-  panelRow(g, rx, ry, rw, "Rows", b, UI_TEXT);
+  panelRow(g, rx, ry, rw, "ROWS", b, UI_TEXT);
   snprintf(b, sizeof(b), "%lu", (unsigned long)(sessionWifiTotal + sessionBleTotal));
-  panelRow(g, rx, ry, rw, "Unique", b, acc);
-  y1 += uH + pad;
-
-  // battery at the bottom
-  ry = h - pad - 30; rx = x0;
-  if (tab5BattPct >= 0) snprintf(b, sizeof(b), "%d%%  %.2f V%s", tab5BattPct, tab5BattMv / 1000.0f, tab5Charging ? "  CHG" : "");
-  else snprintf(b, sizeof(b), "USB power");
-  panelRow(g, rx, ry, colW, "Battery", b, tab5BattPct >= 0 && tab5BattPct < 15 ? C_BAD : UI_TEXT);
+  panelRow(g, rx, ry, rw, "UNIQUE", b, acc);
 }
 
 // ---------- Boot splash ----------
