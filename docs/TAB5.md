@@ -2,6 +2,16 @@
 
 `src/SKIrf_WARDRIVER_TAB5/` is a port of the NM-CYD-C5 firmware to the M5Stack Tab5, kept level with the CYD build (currently **Beta 2, 0.2.0-beta.2**). Every screen, the WiGLE 1.6 CSV writer, the uploads, the web portal, Pro mode and **cluster mode (Core / Node / Solo)** come across.
 
+## Current build: 2.4 GHz + BLE, GPS on G38/G37
+
+The firmware in `firmware/` and the default source setting (`SKIRF_TAB5_5GHZ 0`) are for a **Tab5 on its own**: the C6 sweeps 2.4 GHz and BLE, and every 5 GHz item is gone from the UI. Cluster mode needs the C5 (see below), so it is unavailable in this build. Set `SKIRF_TAB5_5GHZ 1` and wire a C5 to bring both back.
+
+**GPS:** the firmware looks on **G38 (RX) / G37 (TX)** first, then on PORT.A (G53/G54), with RX and TX either way round, at 9600, 38400 and 115200 baud. The pins that work are saved. Settings > GPS pins has presets for G38/G37, G37/G38, PORT.A and M5-Bus 16/17. G37/G38 are the P4's UART0 pins, so the firmware must be built with **USB CDC On Boot: Enabled**: Serial then runs over the USB-C port and leaves those pins to the GPS.
+
+**Chip version:** Tab5s have an ESP32-P4 of chip v1 (most) or v3. Use the `chip-v1` files, or `chip-v3` if the board reports v3. In Arduino, set Tools > Chip Variant to "Before v3.00" or "v3.00 or newer".
+
+**Partitions:** 2 × 6 MB app slots (`partitions.csv`, the same layout as SkyPoint Air). The full image can be written at 0x0 or installed from the SD card with Launcher.
+
 ## Why the Tab5 needs a second radio for 5 GHz
 
 The Tab5's main chip (ESP32-P4) has no radio. Its Wi-Fi and Bluetooth come from an on-board ESP32-C6, and the C6 is **2.4 GHz only**. On its own the Tab5 is a 2.4 GHz + BLE wardriver.
@@ -60,7 +70,7 @@ Cluster mode works the same as on the CYD: Settings > Cluster role, or the Clust
 The Tab5's P4 controls its C6 radio through ESP-Hosted, and the two sides should run the same ESP-Hosted version. This build's side is **2.12.13** (esp32 Arduino core 3.3.12). M5Stack ships the C6 with an older version. A mismatch is a known cause of flaky Wi-Fi, such as the portal hotspot dropping phones.
 
 - At boot the Serial Monitor prints `C6 radio firmware X.Y.Z, host 2.12.13: …`.
-- **Settings > C6 radio** shows the C6's version, or **Update** when it is older. Tap it to update: the Tab5 joins your home Wi-Fi, downloads the matching C6 image from Espressif (`espressif.github.io/arduino-esp32/hosted/esp32c6-v2.12.13.bin`), flashes the C6, and restarts. It takes about a minute. Keep the Tab5 powered the whole time.
+- **Settings > C6 radio** shows the C6's version, or **Update** when it is older. Tap it to update. If the SD card holds `esp32c6-v2.12.13.bin` or `esp32c6.bin` in its root folder, it updates from the card with no internet needed. Otherwise the Tab5 joins your home Wi-Fi, downloads the matching C6 image from Espressif (`espressif.github.io/arduino-esp32/hosted/esp32c6-v2.12.13.bin`), flashes the C6, and restarts. It takes about a minute. Keep the Tab5 powered the whole time.
 - **No internet? Use the SD card.** Copy `esp32c6-v2.12.13.bin` (from the release, or from the URL above) to the root of the SD card, then tap Settings > C6 radio. An image on the card is used first. The Tab5 checks that it is an ESP32-C6 image before flashing it. It also accepts `/esp32c6.bin`, or any `/esp32c6*.bin`.
 - Re-run it whenever the firmware is rebuilt with a newer esp32 core.
 
@@ -69,13 +79,13 @@ The Tab5's P4 controls its C6 radio through ESP-Hosted, and the two sides should
 ### Tab5 firmware (`src/SKIrf_WARDRIVER_TAB5`)
 
 - Board package: **esp32 by Espressif Systems 3.3.x** (built with 3.3.12)
-- Board: **M5Tab5**, PSRAM **Enabled**, Partition Scheme **Default (2 x 6.5 MB app, 3.6 MB SPIFFS)**
+- Board: **M5Tab5**, PSRAM **Enabled**, USB CDC On Boot **Enabled**, Chip Variant to match the board; the sketch's own `partitions.csv` is used (2 × 6 MB app)
 - Libraries: **M5Unified** and **M5GFX** (by M5Stack), **TinyGPSPlus**, **ArduinoJson**
 - Do not keep **LovyanGFX** installed for this build. M5GFX contains its own copy of the same `lgfx` code, and the two can clash. Use a separate sketchbook for the CYD build, or use `--libraries` with arduino-cli.
 
 ```
-arduino-cli compile --fqbn espressif:esp32:m5stack_tab5:PSRAM=enabled,PartitionScheme=default src/SKIrf_WARDRIVER_TAB5
-arduino-cli upload  --fqbn espressif:esp32:m5stack_tab5:PSRAM=enabled,PartitionScheme=default --port YOUR_PORT src/SKIrf_WARDRIVER_TAB5
+arduino-cli compile --fqbn espressif:esp32:m5stack_tab5:ChipVariant=prev3,PSRAM=enabled,CDCOnBoot=cdc src/SKIrf_WARDRIVER_TAB5
+arduino-cli upload  --fqbn espressif:esp32:m5stack_tab5:ChipVariant=prev3,PSRAM=enabled,CDCOnBoot=cdc --port YOUR_PORT src/SKIrf_WARDRIVER_TAB5
 ```
 
 The image is about 1.9 MB.

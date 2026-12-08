@@ -25,7 +25,9 @@
  *
  *  Libraries: M5Unified, M5GFX (not SkiGfx), TinyGPSPlus, ArduinoJson
  *
- *  GPS     PORT.A Grove (G53 / G54), 5 V switched on by M5.Power.setExtOutput
+ *  GPS     PORT.A Grove (G53 / G54) or G37 / G38, found by itself either way round;
+ *          PORT.A 5 V switched on by M5.Power.setExtOutput
+ *  Serial  over the USB-C port: build with "USB CDC On Boot: Enabled"
  *  C5 link Ext.Port G49 = TX to the C5, G50 = RX from the C5 (SKIRF_C5_TX / _RX)
  *  SD      SPI on the microSD slot: SCK 43  MOSI 44  MISO 39  CS 42
  * ============================================================
@@ -80,6 +82,17 @@
 #define SD_SCK     43
 #define SD_MOSI    44
 #define SD_MISO    39
+// 5 GHz: an ESP32-C5 on a UART (src/SKIrf_C5_RADIO) adds 5 GHz and the cluster's ESP-NOW.
+// 0 = Tab5 on its own: 2.4 GHz + BLE, no 5 GHz anywhere in the UI, no cluster radio.
+#ifndef SKIRF_TAB5_5GHZ
+#define SKIRF_TAB5_5GHZ 0
+#endif
+#define WD_BANDS (SKIRF_TAB5_5GHZ ? 3 : 2)
+#if SKIRF_TAB5_5GHZ
+#define SKIRF_TAB5_BOARD "ESP32-P4+C6+C5"
+#else
+#define SKIRF_TAB5_BOARD "ESP32-P4+C6"
+#endif
 // 5 GHz radio link (ESP32-C5 running src/SKIrf_C5_RADIO). Side Ext.Port header.
 #define SKIRF_C5_TX 49    // Tab5 TX -> C5 RX
 #define SKIRF_C5_RX 50    // Tab5 RX <- C5 TX
@@ -191,12 +204,12 @@ const char* wdTransportShort(int m);
 const char* wdTransportTag(int m);
 
 #define GPS_BAUD    9600
-// PORT.A Grove: yellow G53 (GPS TX -> Tab5 RX), white G54. The board swaps them by itself
-// if the module is wired the other way round (see the GPS hunt).
-int gpsRxPin = 53;
-int gpsTxPin = 54;
-int gpsPinEditRx = 53;
-int gpsPinEditTx = 54;
+// Default: a GPS on G38 (GPS TX -> Tab5 RX) / G37. PORT.A (G53/G54) is tried as well, and the
+// board swaps RX/TX by itself if the module is wired the other way round (see the GPS hunt).
+int gpsRxPin = 38;
+int gpsTxPin = 37;
+int gpsPinEditRx = 38;
+int gpsPinEditTx = 37;
 bool gpsEditFocusRx = true;
 int gpsPinsScroll = 0;
 #define DEBOUNCE_DELAY 160
@@ -889,26 +902,44 @@ void drawChevron(int x, int cy, uint16_t c) {
 bool gpsPinConflicts(int pin) {
   if (pin < 0) return false;
   // Tab5 reserved: C6 SDIO link 8-15, internal I2C 31/32, LCD/touch/audio/camera,
-  // microSD 39-44, RS-485 20/21/34, USB-JTAG 24/25, boot strap 35-38, and the C5 link
-  const int bad[] = {8, 9, 10, 11, 12, 13, 14, 15, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, SKIRF_C5_TX, SKIRF_C5_RX};
+  // microSD 39-44, RS-485 20/21/34, USB-JTAG 24/25, boot strap 35/36, and the C5 link.
+  // G37/G38 (the P4's UART0 pins) are free for a GPS: Serial runs over USB (CDC on boot).
+  const int bad[] = {8, 9, 10, 11, 12, 13, 14, 15, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 39, 40, 41, 42, 43, 44, SKIRF_C5_TX, SKIRF_C5_RX};
   for (int b : bad) if (pin == b) return true;
   return false;
+}
+
+// The two places a Tab5 GPS usually sits: PORT.A (G53/G54) and G37/G38, either way round.
+bool gpsKnownPair(int a, int b) {
+  return (a == 53 && b == 54) || (a == 54 && b == 53) || (a == 37 && b == 38) || (a == 38 && b == 37);
+}
+// Save the pins the GPS was found on (no restart), so the next boot starts there.
+void gpsRememberPins() {
+  int rx = gpsPinsSwapped ? gpsTxPin : gpsRxPin, tx = gpsPinsSwapped ? gpsRxPin : gpsTxPin;
+  Preferences p;
+  if (!p.begin("skirf", false)) return;
+  if (p.getInt("gpsRx", -2) != rx || p.getInt("gpsTx", -2) != tx) {
+    p.putInt("gpsRx", rx);
+    p.putInt("gpsTx", tx);
+    Serial.printf("GPS pins saved: RX=%d TX=%d\n", rx, tx);
+  }
+  p.end();
 }
 
 void loadGpsPins() {
   Preferences prefs;
   if (!prefs.begin("skirf", true)) return;
-  if (prefs.isKey("gpsRx")) gpsRxPin = prefs.getInt("gpsRx", 53);
-  if (prefs.isKey("gpsTx")) gpsTxPin = prefs.getInt("gpsTx", 54);
+  if (prefs.isKey("gpsRx")) gpsRxPin = prefs.getInt("gpsRx", 38);
+  if (prefs.isKey("gpsTx")) gpsTxPin = prefs.getInt("gpsTx", 37);
   prefs.end();
-  if (gpsRxPin < -1 || gpsRxPin > 54) gpsRxPin = 53;
-  if (gpsTxPin < -1 || gpsTxPin > 54) gpsTxPin = 54;
+  if (gpsRxPin < -1 || gpsRxPin > 54) gpsRxPin = 38;
+  if (gpsTxPin < -1 || gpsTxPin > 54) gpsTxPin = 37;
 
   if (gpsPinConflicts(gpsRxPin) || gpsPinConflicts(gpsTxPin)) {
-    Serial.printf("GPS pins RX=%d TX=%d conflict — resetting to 53/54 (PORT.A)\n",
+    Serial.printf("GPS pins RX=%d TX=%d conflict — resetting to 38/37\n",
                   gpsRxPin, gpsTxPin);
-    gpsRxPin = 53;
-    gpsTxPin = 54;
+    gpsRxPin = 38;
+    gpsTxPin = 37;
     Preferences wp;
     if (wp.begin("skirf", false)) {
       wp.putInt("gpsRx", gpsRxPin);
@@ -1001,9 +1032,9 @@ void gpsPinsGeom(int &hintY, int &boxY, int &boxH, int &bw,
   presetY = stepY + stepH + g + labelH + g;
 }
 
-static const int gpsPresetRx[4] = {53, 54, 16, 45};
-static const int gpsPresetTx[4] = {54, 53, 17, -1};
-static const char* gpsPresetLab[4] = {"PORT.A", "PORT.A swap", "BUS 16/17", "BUS 45 RX"};
+static const int gpsPresetRx[4] = {38, 37, 53, 16};
+static const int gpsPresetTx[4] = {37, 38, 54, 17};
+static const char* gpsPresetLab[4] = {"G38 / G37", "G37 / G38", "PORT.A", "BUS 16/17"};
 
 void gpsPinsClampEdit() {
   if (gpsPinEditRx < -1) gpsPinEditRx = 54;
@@ -1155,6 +1186,7 @@ bool loadCalibration() {
     proSkipOpen = calPrefs.getBool("pOpen", false);
     proDedupe = calPrefs.getBool("pDed", true);
     proChanMode = calPrefs.getInt("pCh", 0);
+    if (!SKIRF_TAB5_5GHZ && proChanMode == 2) proChanMode = 0;   // no 5 GHz on this build
     proAccMode = calPrefs.getInt("pAcc", 0);
     preferredRotation = calPrefs.getInt("rot", 0);
     calRotation = calPrefs.getInt("calRot", preferredRotation);
@@ -1555,6 +1587,7 @@ void readGPS() {
   if (!gpsLinkLocked && gps.passedChecksum() > gpsPassAtOpen + 2) {
     gpsLinkLocked = true;
     Serial.printf("GPS link locked: RX=%d TX=%d baud=%lu\n", gpsPinsSwapped ? gpsTxPin : gpsRxPin, gpsPinsSwapped ? gpsRxPin : gpsTxPin, (unsigned long)gpsBaudNow);
+    gpsRememberPins();   // Tab5: start on the pins that worked next time
   }
   // Dynamic model for CASIC modules (ATGM336H and other AT6558 boards). Many ship in vehicle
   // mode, which holds the position still at walking speed, so the fix updates in bursts.
@@ -1578,7 +1611,18 @@ void readGPS() {
                   (unsigned long)gpsBaudNow, (int)gpsPinsSwapped, (int)quiet, (int)garbled);
     if (quiet || garbled) {
       static const uint32_t bauds[3] = { 9600, 38400, 115200 };
-      gpsHuntStep = (gpsHuntStep + 1) % 6;            // 9600, 38400, 115200, then the same with RX/TX swapped
+      // Tab5: a GPS can be on PORT.A (G53/G54) or on G37/G38. While the pins are one of those
+      // two pairs, alternate between them every hunt and move on to the next baud every other.
+      static bool otherPair = false;
+      bool advance = true;
+      if (gpsKnownPair(gpsRxPin, gpsTxPin)) {
+        bool onA = (gpsRxPin == 53 || gpsRxPin == 54);
+        gpsRxPin = onA ? 38 : 53;
+        gpsTxPin = onA ? 37 : 54;
+        otherPair = !otherPair;
+        advance = !otherPair;
+      }
+      if (advance) gpsHuntStep = (gpsHuntStep + 1) % 6;   // 9600, 38400, 115200, then the same with RX/TX swapped
       if (gpsTxPin < 0 && gpsHuntStep >= 3) gpsHuntStep = 0;   // nothing to swap with an RX-only module
       gpsPinsSwapped = gpsHuntStep >= 3;
       uint32_t bd = bauds[gpsHuntStep % 3];
@@ -1918,7 +1962,7 @@ String wdLogSummary = "";          // run report: "152 rows saved to microSD"
 uint16_t wdLogSummaryCol = 0;
 static const char WD_CSV_HEADER[] =
   "WigleWifi-1.6,appRelease=" SKIRF_APP_RELEASE ",model=M5Stack-Tab5,release=" SKIRF_APP_RELEASE
-  ",device=SKIrf-Wardriver,display=MIPI-DSI,board=ESP32-P4+C6+C5,brand=SKIrf,star=Sol,body=3,subBody=0\n"
+  ",device=SKIrf-Wardriver,display=MIPI-DSI,board=" SKIRF_TAB5_BOARD ",brand=SKIrf,star=Sol,body=3,subBody=0\n"
   "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n";
 
 static void wdLogBufInit() {
@@ -3151,7 +3195,7 @@ void homeHint(int i, char* out, size_t n) {
     snprintf(out, n, "%d", gpsValid ? 1 : 0);
   } else {
     if (recBestSession > 0) { fmtNum(recBestSession, a, sizeof(a)); snprintf(out, n, "Best run %s", a); }
-    else snprintf(out, n, "2.4 + 5 GHz + BLE");
+    else snprintf(out, n, SKIRF_TAB5_5GHZ ? "2.4 + 5 GHz + BLE" : "2.4 GHz + BLE");
   }
 }
 
@@ -3319,8 +3363,8 @@ void wdLayout(WdLayout &L) {
     L.hero = { 0, 50, W, 74 };
     L.status = { 14, 126, W - 28, 18 };
     L.prog = { 14, 148, W - 28, 2 };
-    int bw = (W - 28) / 3;
-    for (int i = 0; i < 3; i++) L.band[i] = { 14 + i * bw, 156, bw, 46 };
+    int bw = (W - 28) / WD_BANDS;
+    for (int i = 0; i < WD_BANDS; i++) L.band[i] = { 14 + i * bw, 156, bw, 46 };
     L.gps = { 14, 205, W - 28, 14 };
     L.lane = { 0, 224, W, 42 };
     L.side = { 0, 0, 0, 0 };
@@ -3331,8 +3375,8 @@ void wdLayout(WdLayout &L) {
     L.hero = { 0, 48, lw + 8, 58 };
     L.status = { 14, 108, lw - 14, 16 };
     L.prog = { 14, 127, lw - 14, 2 };
-    int bw = (lw - 14) / 3;
-    for (int i = 0; i < 3; i++) L.band[i] = { 14 + i * bw, 134, bw, 44 };
+    int bw = (lw - 14) / WD_BANDS;
+    for (int i = 0; i < WD_BANDS; i++) L.band[i] = { 14 + i * bw, 134, bw, 44 };
     L.gps = { 14, 183, lw - 14, 14 };
     L.lane = { 210, 52, W - 214, 70 };
     L.side = { 214, 128, W - 220, 70 };
@@ -3364,7 +3408,7 @@ const char* wdStatusText() {
   if (wdWaitingGps || !proGpsAccOk()) return gpsValid ? "WAIT GPS SATS" : "WAITING FOR GPS";
   if (scanPhase == 1) {
     int mode = (proMode && proChanMode != 0) ? proChanMode : wdChanFilter;
-    snprintf(st, sizeof(st), "%s", mode == 1 ? "SCAN 2.4 GHz" : (mode == 2 ? "SCAN 5 GHz" : "SCAN 2.4 + 5 GHz"));
+    snprintf(st, sizeof(st), "%s", (mode == 1 || !SKIRF_TAB5_5GHZ) ? "SCAN 2.4 GHz" : (mode == 2 ? "SCAN 5 GHz" : "SCAN 2.4 + 5 GHz"));
     return st;
   }
   if (scanPhase == 3) return "SCAN BLE";
@@ -3591,8 +3635,10 @@ void wdPaintDynamic(bool all) {
   paintRegion(L.prog.x, L.prog.y, L.prog.w, L.prog.h, [&](SkiGfx &g, int bx, int by) { wdDrawProgress(g, bx, by, L.prog.w, L.prog.h); });
   if (!all) return;
   paintRegion(L.hero.x, L.hero.y, L.hero.w, L.hero.h, [&](SkiGfx &g, int bx, int by) { wdDrawHero(g, bx, by, L.hero.w, L.hero.h, L.land); });
-  for (int i = 0; i < 3; i++)
-    paintRegion(L.band[i].x, L.band[i].y, L.band[i].w, L.band[i].h, [&](SkiGfx &g, int bx, int by) { wdDrawBand(g, bx, by, L.band[i].w, L.band[i].h, i); });
+  for (int i = 0; i < WD_BANDS; i++) {
+    int di = (WD_BANDS == 2 && i == 1) ? 2 : i;   // no 5 GHz: 2.4 GHz, then BLE
+    paintRegion(L.band[i].x, L.band[i].y, L.band[i].w, L.band[i].h, [&](SkiGfx &g, int bx, int by) { wdDrawBand(g, bx, by, L.band[i].w, L.band[i].h, di); });
+  }
   paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](SkiGfx &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
   if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](SkiGfx &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
   if (proMode) {
@@ -3745,7 +3791,8 @@ void drawSummaryScreen() {
     fmtNum(sessionWifi5Total, b, sizeof(b));
     fmtNum(sessionBleTotal, c, sizeof(c));
     drawStatTile(gx, y, tw, th, "2.4 GHz", a, C_W24, -1);
-    drawStatTile(gx + tw + gap, y, tw, th, "5 GHz", b, C_W5, -1);
+    if (!SKIRF_TAB5_5GHZ) fmtNum(sessionUnique(), b, sizeof(b));
+    drawStatTile(gx + tw + gap, y, tw, th, SKIRF_TAB5_5GHZ ? "5 GHz" : "Unique", b, SKIRF_TAB5_5GHZ ? C_W5 : getAccent(), -1);
     drawStatTile(gx, y + th + gap, tw, th, "BLE", c, C_BLE, -1);
     fmtDur(wdLastSessionMs, a, sizeof(a));
     drawStatTile(gx + tw + gap, y + th + gap, tw, th, "Time", a, UI_MUTE, -1);
@@ -3781,7 +3828,8 @@ void drawSummaryScreen() {
   fmtNum(sessionWifi5Total, b, sizeof(b));
   fmtNum(sessionBleTotal, c, sizeof(c));
   drawStatTile(8, y, tw, th, "2.4 GHz", a, C_W24, -1);
-  drawStatTile(8 + tw + gap, y, tw, th, "5 GHz", b, C_W5, -1);
+  if (!SKIRF_TAB5_5GHZ) fmtNum(sessionUnique(), b, sizeof(b));
+  drawStatTile(8 + tw + gap, y, tw, th, SKIRF_TAB5_5GHZ ? "5 GHz" : "Unique", b, SKIRF_TAB5_5GHZ ? C_W5 : getAccent(), -1);
   drawStatTile(8 + 2 * (tw + gap), y, tw, th, "BLE", c, C_BLE, -1);
   y += th + gap;
   fmtDur(wdLastSessionMs, a, sizeof(a));
@@ -5506,8 +5554,10 @@ void drawProSessionScreen() {
   line("LAST SWEEP", b, TFT_WHITE);
   snprintf(b, sizeof(b), "%d", sessionWifi24Total);
   line("UNIQUE 2.4", b, C_W24);
-  snprintf(b, sizeof(b), "%d", sessionWifi5Total);
-  line("UNIQUE 5", b, C_W5);
+  if (SKIRF_TAB5_5GHZ) {
+    snprintf(b, sizeof(b), "%d", sessionWifi5Total);
+    line("UNIQUE 5", b, C_W5);
+  }
   snprintf(b, sizeof(b), "%d", sessionBleTotal);
   line("UNIQUE BLE", b, C_BLE);
   snprintf(b, sizeof(b), "%lu", (unsigned long)rowsLogged);
@@ -5560,7 +5610,7 @@ void activateProRow(int i) {
   else if (i == 9) proAccMode = (proAccMode + 1) % 4;
   else if (i == 10) proSkipOpen = !proSkipOpen;
   else if (i == 11) proDedupe = !proDedupe;
-  else if (i == 12) proChanMode = (proChanMode + 1) % 4;
+  else if (i == 12) { proChanMode = (proChanMode + 1) % 4; if (!SKIRF_TAB5_5GHZ && proChanMode == 2) proChanMode = 3; }
   else if (i == 13) {
     currentScreen = PRO_SESSION_SCREEN;
     drawProSessionScreen();
@@ -7759,15 +7809,17 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
   y += 52 + gap;
 
   // radios
-  int rr = unitRole != UNIT_SOLO ? 5 : 4;
+  int rr = (unitRole != UNIT_SOLO ? 5 : 4) - (SKIRF_TAB5_5GHZ ? 0 : 1);
   int ch = panelCard(g, x0, y, colW, rr, "RADIOS", acc);
   int ry = y + 48, rx = x0 + 18, rw = colW - 36;
   const char* st24 = wdWifiFailed ? "FAILED" : (wdLocalScanning ? "SWEEP" : (wardriveActive ? "READY" : "IDLE"));
   snprintf(b, sizeof(b), "%s  %d", st24, sessionWifi24Total);
   panelRow(g, rx, ry, rw, "2.4 GHZ  C6", b, wdWifiFailed ? C_BAD : C_W24);
+#if SKIRF_TAB5_5GHZ
   if (c5.linked()) snprintf(b, sizeof(b), "%s  %d", wdC5Scanning ? "SWEEP" : "LINK", sessionWifi5Total);
   else snprintf(b, sizeof(b), c5.everLinked() ? "LOST" : "NO C5");
   panelRow(g, rx, ry, rw, "5 GHZ  C5", b, c5.linked() ? C_W5 : C_WARN);
+#endif
   snprintf(b, sizeof(b), "%s  %d", wdBleFailed ? "OFF" : "ON", sessionBleTotal);
   panelRow(g, rx, ry, rw, "BLE  C6", b, wdBleFailed ? C_BAD : C_BLE);
   if (unitRole != UNIT_SOLO) {
@@ -7777,8 +7829,13 @@ void drawTab5Panel(M5Canvas& g, int w, int h) {
     } else snprintf(b, sizeof(b), "%s", unitRole == UNIT_CORE ? "CORE" : "NODE");
     panelRow(g, rx, ry, rw, "CLUSTER", b, (wardriveActive && meshFailed) ? C_BAD : acc);
   }
+#if SKIRF_TAB5_5GHZ
   if (c5.linked()) snprintf(b, sizeof(b), "FW %s", c5.fw()); else snprintf(b, sizeof(b), "G%d / G%d", SKIRF_C5_TX, SKIRF_C5_RX);
   panelRow(g, rx, ry, rw, "C5 LINK", b, UI_DIM);
+#else
+  c6FwLabel(b, sizeof(b));
+  panelRow(g, rx, ry, rw, "C6 FIRMWARE", b, c6FwState == 1 ? C_WARN : UI_DIM);
+#endif
   y += ch + gap;
 
   // second column in portrait
@@ -7845,7 +7902,7 @@ void drawSplashText() {
   uiResetFont();
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(UI_MUTE);
-  tft.drawString(SKIRF_VERSION "   TAB5  2.4 + 5 GHz  BLE", w / 2, cy + 43);
+  tft.drawString(SKIRF_TAB5_5GHZ ? SKIRF_VERSION "   TAB5  2.4 + 5 GHz  BLE" : SKIRF_VERSION "   TAB5  2.4 GHz  BLE", w / 2, cy + 43);
   uiResetFont();
 }
 
@@ -7931,8 +7988,10 @@ void setup() {
   gpsOpenPort(gpsRxPin, gpsTxPin, 9600);
 
   // 5 GHz radio (ESP32-C5) on the Ext.Port; harmless if nothing is connected
+#if SKIRF_TAB5_5GHZ
   c5.begin(SKIRF_C5_RX, SKIRF_C5_TX);
   c5.setCountry(SKIRF_WIFI_COUNTRY);
+#endif
   skiPanelDraw = drawTab5Panel;
 
   calLoaded = loadCalibration();
