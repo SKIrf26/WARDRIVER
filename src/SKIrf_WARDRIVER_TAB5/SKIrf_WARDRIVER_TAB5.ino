@@ -5468,6 +5468,7 @@ body_done:
 
 // ---------- Settings actions, Pro session, brightness ----------
 void activateSettingsItem(int i) {
+  if (i >= 20 && i <= 23) { runPowerAction(i); return; }
   if (i < 0 || i >= settingsCount) return;
   beep(1, 35);
   touchIgnoreUntilUp = true;
@@ -6123,6 +6124,122 @@ void runC6FirmwareScreen() {
   c6WaitTap(10000);
 }
 
+// ================= Tab5: Power (Settings > Power) =================
+// 20 Reboot: a plain reset (under Launcher, the bootloader then starts whatever Launcher chose)
+// 21 Restart app: reset straight back into this wardriver, even under Launcher
+// 22 Return to Launcher: bmorcelli's Launcher, if it is installed (its factory slot)
+// 23 Power off: the Tab5's power-off pulse; the power button turns it on again (on USB power
+//    the board may stay on)
+#include <esp_ota_ops.h>
+const esp_partition_t* launcherPartition() {
+  const esp_partition_t* t = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_TEST, nullptr);
+  if (t) return t;
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  const esp_partition_t* f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+  if (f && run && run != f && run->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && run->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+    esp_app_desc_t d;
+    if (esp_ota_get_partition_description(f, &d) == ESP_OK) return f;
+  }
+  return nullptr;
+}
+
+// Two big buttons: CANCEL and the action. Returns true only for a tap on the action.
+bool powerConfirm(const char* action, const char* line1, const char* line2) {
+  lanesStop();
+  tft.fillScreen(TFT_BLACK);
+  drawTitleBar("POWER");
+  int w = tft.width(), h = tft.height();
+  tft.setTextDatum(MC_DATUM);
+  tft.setFont(F_L);
+  tft.setTextColor(UI_TEXT, TFT_BLACK);
+  tft.drawString(action, w / 2, h / 2 - 34);
+  tft.setFont(F_S);
+  tft.setTextColor(UI_MUTE, TFT_BLACK);
+  tft.drawString(line1, w / 2, h / 2 - 8);
+  tft.drawString(line2, w / 2, h / 2 + 10);
+  int bw = (w - 36) / 2, bh = 44, by = h - bh - 10;
+  Rect cancel = { 12, by, bw, bh }, go = { 24 + bw, by, bw, bh };
+  drawThemedButton(cancel.x, cancel.y, cancel.w, cancel.h, "CANCEL", getBtnFill(), TFT_WHITE);
+  drawThemedButton(go.x, go.y, go.w, go.h, action, C_RED, TFT_WHITE);
+  int x, y;
+  unsigned long t = millis();
+  while (getTouchMapped(x, y) && millis() - t < 1500) delay(20);   // finger still down from Settings
+  t = millis();
+  while (millis() - t < 15000) {
+    if (getTouchMapped(x, y)) {
+      bool yes = inRect(go, x, y), no = inRect(cancel, x, y);
+      if (yes || no) {
+        while (getTouchMapped(x, y)) delay(20);
+        touchIgnoreUntilUp = true;
+        beep(1, 30);
+        return yes;
+      }
+    }
+    delay(20);
+  }
+  touchIgnoreUntilUp = true;
+  return false;
+}
+
+// Close the run's log, the hotspot and the radios before going down.
+void powerPrepare(const char* msg) {
+  if (wardriveActive) stopWardriving();
+  if (apActive) stopPortalAP();
+  showWdgStatusScreen(msg, wardriveFile.length() ? "Log saved" : "", "", -1, 0, "POWER");
+  Serial.printf("Power: %s\n", msg);
+  Serial.flush();
+  delay(400);
+}
+
+void runPowerAction(int i) {
+  touchIgnoreUntilUp = true;
+  if (i == 22 && !launcherPartition()) {
+    showWdgStatusScreen("Launcher is not installed", "This wardriver was flashed on its own,", "so there is nothing to return to", -1, 0, "POWER");
+    beep(1, 80);
+    c6WaitTap(6000);
+    drawSettingsScreen();
+    return;
+  }
+  const char* rec = wardriveActive ? "The run stops and its log is saved" : "";
+  bool ok = false;
+  if (i == 20) ok = powerConfirm("REBOOT", "Restart the Tab5", rec);
+  else if (i == 21) ok = powerConfirm("RESTART APP", "Start the wardriver again", rec);
+  else if (i == 22) ok = powerConfirm("LAUNCHER", "Leave the wardriver for Launcher", rec);
+  else if (i == 23) ok = powerConfirm("POWER OFF", "Press the power button to turn it on", wardriveActive ? rec : "On USB power it may stay on");
+  if (!ok) { currentScreen = SETTINGS_SCREEN; drawSettingsScreen(); return; }
+
+  if (i == 20) {
+    powerPrepare("Rebooting...");
+    esp_restart();
+  } else if (i == 21) {
+    powerPrepare("Restarting the wardriver...");
+    const esp_partition_t* p = esp_ota_get_running_partition();
+    if (p && p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
+      esp_ota_set_boot_partition(p);   // under Launcher: come back here, not to Launcher
+    esp_restart();
+  } else if (i == 22) {
+    powerPrepare("Returning to Launcher...");
+    const esp_partition_t* l = launcherPartition();
+    if (l && l->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+      esp_ota_set_boot_partition(l);
+      esp_restart();
+    }
+    esp_sleep_enable_timer_wakeup(150000);   // test-slot Launcher takes over on the wake
+    esp_deep_sleep_start();
+  } else if (i == 23) {
+    powerPrepare("Powering off...");
+    tft.setBrightness(0);
+    delay(50);
+    M5.Power.powerOff();
+    // Still running: on USB power the Tab5 cannot switch itself off
+    tft.setBrightness(brightness);
+    showWdgStatusScreen("Still on: USB power", "Unplug USB and hold the power button,", "or use Reboot", -1, 0, "POWER");
+    c6WaitTap(8000);
+    currentScreen = SETTINGS_SCREEN;
+    drawSettingsScreen();
+  }
+}
+
 // ================= SETTINGS: grouped list, drag to scroll =================
 // Each row maps to an action index understood by activateSettingsItem():
 // 0 bright 1 theme 2 orientation 3 portal 4 logs 5 wifi 6 about 7 gps pins 8 C6 radio (Tab5) 9 stats 10 pro
@@ -6135,6 +6252,8 @@ static const SetRow SET_ROWS[] = {
   { "Logs", 4, ICON_FOLDER }, { "Storage", 11, ICON_FOLDER }, { "WDGWars stats", 9, ICON_TROPHY },
   { "Advanced", -1, -1 },
   { "Pro mode", 10, ICON_SHIELD }, { "About & safety", 6, ICON_ALERT },
+  { "Power", -1, -1 },
+  { "Reboot", 20, ICON_REFRESH }, { "Restart app", 21, ICON_PLAY }, { "Return to Launcher", 22, ICON_BACK }, { "Power off", 23, ICON_STOP },
 };
 static const int SET_ROW_N = sizeof(SET_ROWS) / sizeof(SET_ROWS[0]);
 static const int SET_HDR_H = 24, SET_ITEM_H = 40;
@@ -6162,6 +6281,7 @@ void settingsValue(int action, char* out, size_t n) {
     case 5: snprintf(out, n, "%s", WiFi.status() == WL_CONNECTED ? "Connected" : (homeSSID.length() ? homeSSID.c_str() : "Not set")); break;
     case 7: snprintf(out, n, "%d / %d", gpsRxPin, gpsTxPin); break;
     case 8: c6FwLabel(out, n); break;
+    case 22: snprintf(out, n, "%s", launcherPartition() ? "" : "Not installed"); break;
     case 11: snprintf(out, n, "%s", logStoreMode == 1 ? "Card" : (logStoreMode == 2 ? "Flash" : "Auto")); break;
     case 10: snprintf(out, n, "%s", proMode ? "On" : "Off"); break;
     default: break;

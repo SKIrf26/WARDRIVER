@@ -65,6 +65,17 @@ Cluster mode works the same as on the CYD: Settings > Cluster role, or the Clust
 - **Tab5 as Node:** the C6 sweeps 2.4 GHz and the C5 sweeps 5 GHz. Between sweeps the C5 goes back to channel 6, and the Tab5 forwards its share of the channels to the Core.
 - **The MAC other units see is the C5's MAC**, not the Tab5's. To add the Tab5 to a Core's node list, use the MAC shown on the Tab5's Cluster screen (Settings > Cluster role > Cluster status). The side panel shows the cluster role and how many nodes have joined, or whether the Tab5 has linked to a Core.
 
+## Power (Settings > Power)
+
+Each action asks for confirmation first. If a run is recording, it is stopped and its log saved, and the portal hotspot is closed.
+
+| Row | What it does |
+|---|---|
+| Reboot | Plain reset. Under Launcher, the bootloader then starts whatever Launcher has selected |
+| Restart app | Resets straight back into the wardriver, even when it was started from Launcher |
+| Return to Launcher | Goes back to bmorcelli's Launcher. Shows "Not installed" when the wardriver was flashed on its own |
+| Power off | The Tab5's power-off pulse; press the power button to turn it on. On USB power the Tab5 can stay on, and the screen says so |
+
 ## Updating the C6 radio firmware
 
 The Tab5's P4 controls its C6 radio through ESP-Hosted, and the two sides should run the same ESP-Hosted version. This build's side is **2.12.13** (esp32 Arduino core 3.3.12). M5Stack ships the C6 with an older version. A mismatch is a known cause of flaky Wi-Fi, such as the portal hotspot dropping phones.
