@@ -61,6 +61,7 @@ The Tab5's P4 controls its C6 radio through ESP-Hosted, and the two sides should
 
 - At boot the Serial Monitor prints `C6 radio firmware X.Y.Z, host 2.12.13: …`.
 - **Settings > C6 radio** shows the C6's version, or **Update** when it is older. Tap it to update: the Tab5 joins your home Wi-Fi, downloads the matching C6 image from Espressif (`espressif.github.io/arduino-esp32/hosted/esp32c6-v2.12.13.bin`), flashes the C6, and restarts. It takes about a minute. Keep the Tab5 powered the whole time.
+- **No internet? Use the SD card.** Copy `esp32c6-v2.12.13.bin` (from the release, or from the URL above) to the root of the SD card, then tap Settings > C6 radio. An image on the card is used first. The Tab5 checks that it is an ESP32-C6 image before flashing it. It also accepts `/esp32c6.bin`, or any `/esp32c6*.bin`.
 - Re-run it whenever the firmware is rebuilt with a newer esp32 core.
 
 ## Building

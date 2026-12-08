@@ -5923,6 +5923,58 @@ void c6WaitTap(unsigned long ms) {
   touchIgnoreUntilUp = true;
 }
 
+// An ESP-Hosted C6 image on the SD card: /esp32c6-vX.Y.Z.bin (the version this build wants
+// first), /esp32c6.bin, or any /esp32c6*.bin in the root folder.
+String c6FindSdImage() {
+  if (!sdReady) return "";
+  char want[40];
+  snprintf(want, sizeof(want), "/esp32c6-v%lu.%lu.%lu.bin", (unsigned long)c6Host[0], (unsigned long)c6Host[1], (unsigned long)c6Host[2]);
+  if (SD.exists(want)) return String(want);
+  if (SD.exists("/esp32c6.bin")) return String("/esp32c6.bin");
+  File root = SD.open("/");
+  if (!root) return "";
+  String found = "";
+  for (File f = root.openNextFile(); f && !found.length(); f = root.openNextFile()) {
+    String n = f.name();
+    if (n.startsWith("/")) n = n.substring(1);
+    String l = n; l.toLowerCase();
+    if (!f.isDirectory() && l.startsWith("esp32c6") && l.endsWith(".bin")) found = "/" + n;
+    f.close();
+  }
+  root.close();
+  return found;
+}
+
+// Flash the C6 from a file on the SD card. Returns false (with err set) if it did not finish.
+bool c6UpdateFromSd(const String& path, const char* verLine, const char*& err) {
+  File f = SD.open(path.c_str(), FILE_READ);
+  if (!f) { err = "cannot open the file"; return false; }
+  int total = (int)f.size();
+  uint8_t hdr[16];
+  if (total < 65536 || f.read(hdr, sizeof(hdr)) != (int)sizeof(hdr) || hdr[0] != 0xE9 || (hdr[12] | (hdr[13] << 8)) != 13) {
+    f.close(); err = "not an ESP32-C6 image"; return false;   // chip id 13 = ESP32-C6
+  }
+  f.seek(0);
+  if (!hostedBeginUpdate()) { f.close(); err = "C6 would not start the update"; return false; }
+  uint8_t* buf = (uint8_t*)malloc(2048);
+  if (!buf) { f.close(); err = "out of memory"; return false; }
+  int left = total, lastPct = -1;
+  err = "write failed";
+  while (left > 0) {
+    int rd = f.read(buf, min(2048, left));
+    if (rd <= 0) { err = "read failed"; break; }
+    if (!hostedWriteUpdate(buf, rd)) break;
+    left -= rd;
+    int pct = (int)((int64_t)(total - left) * 100 / total);
+    if (pct != lastPct && pct % 5 == 0) { lastPct = pct; showWdgStatusScreen("Updating the C6 from SD", verLine, "Do not power off", pct, 100, "C6 RADIO"); }
+  }
+  free(buf);
+  f.close();
+  if (left != 0) return false;
+  err = "finish failed";
+  return hostedEndUpdate() && hostedActivateUpdate();
+}
+
 void runC6FirmwareScreen() {
   char a[48], b[48];
   showWdgStatusScreen("Checking the C6 radio...", "", "", -1, 0, "C6 RADIO");
@@ -5937,10 +5989,32 @@ void runC6FirmwareScreen() {
     c6WaitTap(10000);
     return;
   }
+  // An image on the SD card is used first: no internet needed
+  String sdImg = c6FindSdImage();
+  if (sdImg.length()) {
+    Serial.printf("C6 radio: updating from SD %s\n", sdImg.c_str());
+    showWdgStatusScreen("Updating the C6 from SD", a, sdImg.c_str(), 0, 100, "C6 RADIO");
+    const char* e = "";
+    if (c6UpdateFromSd(sdImg, a, e)) {
+      showWdgStatusScreen("C6 radio updated", a, "Restarting...", 100, 100, "C6 RADIO");
+      Serial.println("C6 radio updated from SD, restarting");
+      beep(2, 60);
+      delay(1500);
+      ESP.restart();
+    }
+    snprintf(b, sizeof(b), "SD update failed: %s", e);
+    Serial.printf("C6 radio %s\n", b);
+    showWdgStatusScreen(b, a, sdImg.c_str(), -1, 0, "C6 RADIO");
+    beep(1, 120);
+    c6WaitTap(10000);
+    return;
+  }
   if (WiFi.status() != WL_CONNECTED) {
+    showWdgStatusScreen("Update needs the internet", a, "or esp32c6 .bin on the SD card", -1, 0, "C6 RADIO");
+    delay(1500);
     showWdgStatusScreen("Update needs the internet", a, "Joining home Wi-Fi...", -1, 0, "C6 RADIO");
     if (homeSSID.length() == 0 || !tryConnectHomeWifi(15000)) {
-      showWdgStatusScreen("No internet Wi-Fi", a, "Set home Wi-Fi first (Settings > Wi-Fi)", -1, 0, "C6 RADIO");
+      showWdgStatusScreen("No internet Wi-Fi", a, "Set home Wi-Fi, or put the C6 .bin on SD", -1, 0, "C6 RADIO");
       beep(1, 80);
       c6WaitTap(10000);
       return;
