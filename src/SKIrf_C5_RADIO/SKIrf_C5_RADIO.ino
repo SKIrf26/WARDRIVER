@@ -37,8 +37,12 @@
 #include <esp_now.h>
 
 #define C5R_FW            "1.2"     // 1.1: ESP-NOW bridge; 1.2: 13 dBm TX, reset reason in HELLO
+#ifndef LINK_RX
 #define LINK_RX           4        // from the Tab5's TX (M5-Bus G47)
+#endif
+#ifndef LINK_TX
 #define LINK_TX           5        // to the Tab5's RX (M5-Bus G48)
+#endif
 #define LINK_BAUD         921600
 #define C5R_COUNTRY       "US"     // changed by the Tab5 ($CC) at start-up
 #ifndef SKIRF_C5R_CYD_SCREEN
