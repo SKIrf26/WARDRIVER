@@ -5469,6 +5469,9 @@ body_done:
 // ---------- Settings actions, Pro session, brightness ----------
 void activateSettingsItem(int i) {
   if (i >= 20 && i <= 23) { runPowerAction(i); return; }
+#if SKIRF_TAB5_5GHZ
+  if (i == 24) { runC5StatusScreen(); currentScreen = SETTINGS_SCREEN; drawSettingsScreen(); return; }
+#endif
   if (i < 0 || i >= settingsCount) return;
   beep(1, 35);
   touchIgnoreUntilUp = true;
@@ -6191,6 +6194,84 @@ void powerPrepare(const char* msg) {
   delay(400);
 }
 
+#if SKIRF_TAB5_5GHZ
+// ================= Tab5: Settings > C5 radio =================
+// Live link status for the ESP32-C5 on M5-Bus G47/G48, refreshed twice a second.
+// A tap anywhere closes it.
+static void c5Row(int& y, const char* label, const char* value, uint16_t col) {
+  tft.setFont(F_S);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(UI_MUTE, TFT_BLACK);
+  tft.drawString(label, 14, y);
+  tft.fillRect(tft.width() / 2 - 10, y - 9, tft.width() / 2, 18, TFT_BLACK);
+  tft.setTextDatum(MR_DATUM);
+  tft.setTextColor(col, TFT_BLACK);
+  tft.drawString(value, tft.width() - 14, y);
+  y += 18;
+}
+
+static void c5StatusPaint(bool full) {
+  int w = tft.width(), h = tft.height();
+  if (full) {
+    lanesStop();
+    tft.fillScreen(TFT_BLACK);
+    drawTitleBar("C5 RADIO");
+    tft.setFont(F_XS);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(UI_DIM, TFT_BLACK);
+    tft.drawString("TAP TO CLOSE", w / 2, h - 10);
+  }
+  char b[48];
+  int y = 46;
+  bool up = c5.linked();
+  const char* st = up ? "LINKED" : (c5.everLinked() ? "LOST" : "NOT FOUND");
+  c5Row(y, "Status", st, up ? C_OK : C_BAD);
+  snprintf(b, sizeof(b), "%s", up || c5.everLinked() ? c5.fw() : "--");
+  c5Row(y, "C5 firmware", b, UI_TEXT);
+  snprintf(b, sizeof(b), "%s", c5.mac()[0] ? c5.mac() : "--");
+  c5Row(y, "C5 MAC", b, UI_TEXT);
+  snprintf(b, sizeof(b), "RX G%d  TX G%d", c5.rxPin(), c5.txPin());
+  c5Row(y, "Tab5 pins now", b, UI_TEXT);
+  snprintf(b, sizeof(b), "%lu", (unsigned long)c5.rxBytes());
+  c5Row(y, "Bytes from C5", b, c5.rxBytes() ? UI_TEXT : C_BAD);
+  snprintf(b, sizeof(b), "%lu", (unsigned long)c5.badLines());
+  c5Row(y, "Garbled lines", b, c5.badLines() ? C_WARN : UI_TEXT);
+  snprintf(b, sizeof(b), "%lu  (last %lu APs)", (unsigned long)c5.sweeps(), (unsigned long)c5.lastCount());
+  c5Row(y, "Sweeps", b, UI_TEXT);
+  snprintf(b, sizeof(b), "%lu", (unsigned long)c5.brownouts());
+  c5Row(y, "Brownouts", b, c5.brownouts() ? C_WARN : UI_TEXT);
+  snprintf(b, sizeof(b), "%s", c5.lastErr()[0] ? c5.lastErr() : "--");
+  c5Row(y, "Last error", b, c5.lastErr()[0] ? C_WARN : UI_TEXT);
+
+  // one-line diagnosis
+  const char* hint;
+  if (up) hint = c5.brownouts() ? "Linked, but it browned out: check power" : "All good";
+  else if (c5.rxBytes() == 0) hint = "Nothing arriving: GND, power, C5 firmware, G48 wire";
+  else if (c5.everLinked()) hint = "Was linked, now silent: power dip or G47 wire";
+  else hint = "Data but no answer: wrong C5 firmware or loose wire";
+  tft.fillRect(0, y + 2, w, 18, TFT_BLACK);
+  tft.setFont(F_XS);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(up && !c5.brownouts() ? C_OK : C_WARN, TFT_BLACK);
+  tft.drawString(hint, w / 2, y + 10);
+}
+
+void runC5StatusScreen() {
+  c5StatusPaint(true);
+  int x, y;
+  unsigned long t = millis();
+  while (getTouchMapped(x, y) && millis() - t < 1500) delay(20);   // finger still down from Settings
+  unsigned long last = millis();
+  while (true) {
+    if (getTouchMapped(x, y)) break;
+    if (millis() - last > 500) { last = millis(); c5StatusPaint(false); }
+    delay(20);
+  }
+  while (getTouchMapped(x, y)) delay(20);
+  touchIgnoreUntilUp = true;
+}
+#endif
+
 void runPowerAction(int i) {
   touchIgnoreUntilUp = true;
   if (i == 22 && !launcherPartition()) {
@@ -6248,6 +6329,9 @@ static const SetRow SET_ROWS[] = {
   { "Brightness", 0, ICON_BRIGHTNESS }, { "Theme", 1, ICON_PALETTE }, { "Orientation", 2, ICON_ROTATE },
   { "Connections", -1, -1 },
   { "Wi-Fi", 5, ICON_WIFI }, { "Web portal", 3, ICON_PORTAL }, { "Cluster role", 12, ICON_RADAR }, { "GPS pins", 7, ICON_PIN }, { "C6 radio", 8, ICON_CHIP },
+#if SKIRF_TAB5_5GHZ
+  { "C5 radio (5 GHz)", 24, ICON_WIFI },
+#endif
   { "Your data", -1, -1 },
   { "Logs", 4, ICON_FOLDER }, { "Storage", 11, ICON_FOLDER }, { "WDGWars stats", 9, ICON_TROPHY },
   { "Advanced", -1, -1 },
@@ -6281,6 +6365,9 @@ void settingsValue(int action, char* out, size_t n) {
     case 5: snprintf(out, n, "%s", WiFi.status() == WL_CONNECTED ? "Connected" : (homeSSID.length() ? homeSSID.c_str() : "Not set")); break;
     case 7: snprintf(out, n, "%d / %d", gpsRxPin, gpsTxPin); break;
     case 8: c6FwLabel(out, n); break;
+#if SKIRF_TAB5_5GHZ
+    case 24: snprintf(out, n, "%s", c5.linked() ? "Linked" : (c5.everLinked() ? "Lost" : "No C5")); break;
+#endif
     case 22: snprintf(out, n, "%s", launcherPartition() ? "" : "Not installed"); break;
     case 11: snprintf(out, n, "%s", logStoreMode == 1 ? "Card" : (logStoreMode == 2 ? "Flash" : "Auto")); break;
     case 10: snprintf(out, n, "%s", proMode ? "On" : "Off"); break;
