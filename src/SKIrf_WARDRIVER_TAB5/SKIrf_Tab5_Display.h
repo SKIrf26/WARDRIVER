@@ -14,8 +14,9 @@
  * Pixel-art vehicles are still drawn at exactly 3x.
  *
  * SkiGfx is the drawing interface the sketch uses (it replaces LovyanGFX& in the CYD code),
- * SkiCanvas replaces LGFX_Sprite, and SkiTab5Canvas (the global `tft`) draws straight into
- * the Tab5's frame buffer. A small task pushes changes to the glass every 20 ms and redraws
+ * SkiCanvas replaces LGFX_Sprite, and SkiTab5Canvas (the global `tft`) draws into a full-screen
+ * PSRAM canvas and tracks what changed. A small task copies the changed area to the glass at up
+ * to 60 fps and redraws
  * the native-resolution side panel (skiPanelDraw) in the 320 px the UI leaves free.
  *
  * Touch is the Tab5's GT911 (capacitive), read through M5GFX and divided by 3, so the
@@ -85,7 +86,15 @@ public:
     int yoff = applyFont();
     _d->setTextDatum((lgfx::textdatum_t)_datum);
     if (_hasBg) _d->setTextColor(_fg, _bg); else _d->setTextColor(_fg);
-    int w = _d->drawString(s, _ox + x * K + K / 2, _oy + y * K + yoff);
+    int X = _ox + x * K + K / 2, Y = _oy + y * K + yoff;
+    int w = _d->drawString(s, X, Y);
+    if (_dirty) {
+      int h = _d->fontHeight();
+      int hx = _datum & 3, vy = _datum & 0x1C;
+      int x0 = hx == 1 ? X - w / 2 : (hx == 2 ? X - w : X);
+      int y0 = vy == 0 ? Y : (vy == 4 ? Y - h / 2 : Y - h);
+      mark(x0 - 6, y0 - 6, w + 12, h + 12 + (vy == 16 ? h / 2 : 0));
+    }
     unlock();
     return (w + K - 1) / K;
   }
@@ -101,21 +110,22 @@ public:
   int textWidth(const String& s) { return textWidth(s.c_str()); }
 
   // ---- shapes (CYD coordinates) ----
-  void fillScreen(uint16_t c) { if (!_d) return; lock(); _d->fillRect(_ox, _oy, _lw * K, _lh * K, c); unlock(); }
+  void fillScreen(uint16_t c) { if (!_d) return; lock(); _d->fillRect(_ox, _oy, _lw * K, _lh * K, c); mark(_ox, _oy, _lw * K, _lh * K); unlock(); }
   void fillRect(int x, int y, int w, int h, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
-    lock(); _d->fillRect(_ox + x * K, _oy + y * K, w * K, h * K, c); unlock();
+    lock(); _d->fillRect(_ox + x * K, _oy + y * K, w * K, h * K, c); markL(x, y, w, h); unlock();
   }
   void drawRect(int x, int y, int w, int h, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
     lock();
     _d->drawRect(_ox + x * K, _oy + y * K, w * K, h * K, c);
     _d->drawRect(_ox + x * K + 1, _oy + y * K + 1, w * K - 2, h * K - 2, c);
+    markL(x, y, w, h);
     unlock();
   }
   void fillRoundRect(int x, int y, int w, int h, int r, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
-    lock(); _d->fillSmoothRoundRect(_ox + x * K, _oy + y * K, w * K, h * K, r * K, c); unlock();
+    lock(); _d->fillSmoothRoundRect(_ox + x * K, _oy + y * K, w * K, h * K, r * K, c); markL(x, y, w, h); unlock();
   }
   void drawRoundRect(int x, int y, int w, int h, int r, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
@@ -123,37 +133,45 @@ public:
     int X = _ox + x * K, Y = _oy + y * K, W = w * K, H = h * K, R = r * K;
     _d->drawRoundRect(X, Y, W, H, R, c);
     _d->drawRoundRect(X + 1, Y + 1, W - 2, H - 2, R > 1 ? R - 1 : R, c);
+    markL(x, y, w, h);
     unlock();
   }
   void fillCircle(int x, int y, int r, uint16_t c) {
     if (!_d) return;
-    lock(); _d->fillSmoothCircle(cx(x), cy(y), r * K + 1, c); unlock();
+    lock(); _d->fillSmoothCircle(cx(x), cy(y), r * K + 1, c); markL(x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3); unlock();
   }
   void drawCircle(int x, int y, int r, uint16_t c) {
     if (!_d) return;
-    lock(); _d->fillArc(cx(x), cy(y), r * K, r * K + 1, 0, 360, c); unlock();
+    lock(); _d->fillArc(cx(x), cy(y), r * K, r * K + 1, 0, 360, c); markL(x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3); unlock();
   }
   void fillArc(int x, int y, int r0, int r1, float a0, float a1, uint16_t c) {
     if (!_d) return;
-    lock(); _d->fillArc(cx(x), cy(y), r0 * K + 1, r1 * K + 1, a0, a1, c); unlock();
+    lock(); _d->fillArc(cx(x), cy(y), r0 * K + 1, r1 * K + 1, a0, a1, c);
+    { int r = r0 > r1 ? r0 : r1; markL(x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3); }
+    unlock();
   }
   void drawLine(int x0, int y0, int x1, int y1, uint16_t c) {
     if (!_d) return;
-    lock(); _d->drawWideLine(cx(x0), cy(y0), cx(x1), cy(y1), 1.0f, c); unlock();
+    lock(); _d->drawWideLine(cx(x0), cy(y0), cx(x1), cy(y1), 1.0f, c);
+    markL(min(x0, x1), min(y0, y1), abs(x1 - x0) + 1, abs(y1 - y0) + 1);
+    unlock();
   }
   // 1 px CYD rules become 2 px (lighter than an exact 3 px)
   void drawFastHLine(int x, int y, int w, uint16_t c) {
     if (!_d || w <= 0) return;
-    lock(); _d->fillRect(_ox + x * K, _oy + y * K, w * K, 2, c); unlock();
+    lock(); _d->fillRect(_ox + x * K, _oy + y * K, w * K, 2, c); markL(x, y, w, 1); unlock();
   }
   void drawFastVLine(int x, int y, int h, uint16_t c) {
     if (!_d || h <= 0) return;
-    lock(); _d->fillRect(_ox + x * K, _oy + y * K, 2, h * K, c); unlock();
+    lock(); _d->fillRect(_ox + x * K, _oy + y * K, 2, h * K, c); markL(x, y, 1, h); unlock();
   }
   void drawPixel(int x, int y, uint16_t c) { fillRect(x, y, 1, 1, c); }
   void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
     if (!_d) return;
-    lock(); _d->fillTriangle(cx(x0), cy(y0), cx(x1), cy(y1), cx(x2), cy(y2), c); unlock();
+    lock(); _d->fillTriangle(cx(x0), cy(y0), cx(x1), cy(y1), cx(x2), cy(y2), c);
+    { int a = min(x0, min(x1, x2)), b = min(y0, min(y1, y2));
+      markL(a, b, max(x0, max(x1, x2)) - a + 1, max(y0, max(y1, y2)) - b + 1); }
+    unlock();
   }
 
   // Material icon `id` whose CYD box is `n` px at x,y, drawn from the native masks.
@@ -184,6 +202,7 @@ public:
       }
     }
     _d->endWrite();
+    mark(X, Y, N, N);
     unlock();
   }
 
@@ -201,6 +220,18 @@ protected:
   uint16_t _fg = 0xFFFF, _bg = 0;
   bool _hasBg = false;
   float _ts = 1;
+
+  // Changed-area tracking (only the screen canvas uses it: _dirty set by SkiTab5Canvas)
+  struct DirtyRect { int x0, y0, x1, y1; };
+  DirtyRect* _dirty = nullptr;
+  void mark(int x, int y, int w, int h) {
+    if (!_dirty || w <= 0 || h <= 0) return;
+    if (x < _dirty->x0) _dirty->x0 = x;
+    if (y < _dirty->y0) _dirty->y0 = y;
+    if (x + w > _dirty->x1) _dirty->x1 = x + w;
+    if (y + h > _dirty->y1) _dirty->y1 = y + h;
+  }
+  void markL(int x, int y, int w, int h) { mark(_ox + x * K - 2, _oy + y * K - 2, w * K + 4, h * K + 4); }
 
   int cx(int x) const { return _ox + x * K + K / 2; }
   int cy(int y) const { return _oy + y * K + K / 2; }
@@ -248,6 +279,7 @@ public:
     if (!_parent || !_parent->_d || !_spr.getBuffer()) return;
     _parent->lock();
     _spr.pushSprite(_parent->_d, _parent->_ox + x * K, _parent->_oy + y * K);
+    _parent->mark(_parent->_ox + x * K, _parent->_oy + y * K, _spr.width(), _spr.height());
     _parent->unlock();
   }
 private:
@@ -257,18 +289,24 @@ private:
 
 // ---------------------------------------------------------------------------------------------
 // The panel itself (the sketch's `tft`).
+//
+// Everything is drawn into _fb, a full-screen canvas in PSRAM in the screen's current orientation:
+// fills, text blending and anti-aliasing are plain memory work there, with no rotation per pixel.
+// Each drawing call records the area it touched. A 60 fps task copies just that area onto the
+// panel (one rotated copy, done by M5GFX) and writes it back from the cache. The side panel is
+// drawn into _fb as well.
 class SkiTab5Canvas : public SkiGfx {
 public:
   void init() {
     if (!skiDispMux) skiDispMux = xSemaphoreCreateRecursiveMutex();
-    _d = &M5.Display;
     _lock = true;
-    // M5GFX's frame-buffer panel defaults to "auto display": a cache write-back of the changed
-    // area after EVERY drawing call. With hundreds of calls per screen that made the UI crawl.
-    // Changes are still tracked; the 20 ms task below writes them back once per frame.
+    _dirty = &_dr;
+    clearDirty();
+    // M5GFX's frame-buffer panel defaults to "auto display" (a cache write-back after every call).
+    // Only the present task writes to the panel, once per frame.
     M5.Display.setAutoDisplay(false);
     setRotation(0);
-    if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiFlush", 6144, this, 2, &_task, 0);
+    if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiPresent", 6144, this, 3, &_task, 0);
   }
 
   // CYD rotations: 0/2 portrait (240 x 320), 1/3 landscape (320 x 240)
@@ -281,10 +319,19 @@ public:
     // Tab5 revision (the GT911 and ST7123 panels differ).
     M5.Display.setRotation(r);
     if ((M5.Display.width() > M5.Display.height()) != (w > h)) M5.Display.setRotation((r + 1) & 3);
-    M5.Display.fillScreen(TFT_BLACK);
+    int dw = M5.Display.width(), dh = M5.Display.height();
+    if (!_fb.getBuffer() || _fb.width() != dw || _fb.height() != dh) {
+      _fb.deleteSprite();
+      _fb.setPsram(true);
+      _fb.setColorDepth(16);
+      _fb.createSprite(dw, dh);
+    }
+    _d = _fb.getBuffer() ? (LovyanGFX*)&_fb : (LovyanGFX*)&M5.Display;   // no PSRAM: draw straight to the panel
+    _d->fillScreen(TFT_BLACK);
     _lw = w; _lh = h; _ox = 0; _oy = 0;
     _panelDue = 0;
     _panelHash = 0;
+    mark(0, 0, dw, dh);
     unlock();
   }
   uint8_t getRotation() const { return (uint8_t)_rot; }
@@ -311,23 +358,44 @@ public:
   void calibrateTouch(uint16_t*, uint32_t, uint32_t, uint8_t) {}
   void setTouchCalibrate(uint16_t*) {}
 
-  // Push what has been drawn to the glass now (also happens every 20 ms by itself).
-  void present() { lock(); M5.Display.display(); unlock(); }
+  // Copy what has changed to the glass now (also happens by itself at up to 60 fps).
+  void present() { lock(); presentLocked(); unlock(); }
 
 private:
   TaskHandle_t _task = nullptr;
   int _rot = 0;
+  M5Canvas _fb;
+  DirtyRect _dr;
   M5Canvas _panel;
   bool _panelOk = false;
   unsigned long _panelDue = 0;
   uint32_t _panelHash = 0;
 
+  void clearDirty() { _dr.x0 = _dr.y0 = 1 << 30; _dr.x1 = _dr.y1 = -(1 << 30); }
+
   static void taskThunk(void* p) {
     SkiTab5Canvas* self = (SkiTab5Canvas*)p;
+    TickType_t last = xTaskGetTickCount();
     for (;;) {
       self->tick();
-      vTaskDelay(pdMS_TO_TICKS(20));
+      vTaskDelayUntil(&last, pdMS_TO_TICKS(16));
     }
+  }
+
+  void presentLocked() {
+    if (_dr.x1 <= _dr.x0 || _dr.y1 <= _dr.y0) return;
+    if (_d == (LovyanGFX*)&_fb) {
+      int fw = (int)_fb.width(), fh = (int)_fb.height();
+      int ax = _dr.x0 > 0 ? _dr.x0 : 0, ay = _dr.y0 > 0 ? _dr.y0 : 0;
+      int bx = _dr.x1 < fw ? _dr.x1 : fw, by = _dr.y1 < fh ? _dr.y1 : fh;
+      if (bx > ax && by > ay) {
+        M5.Display.setClipRect(ax, ay, bx - ax, by - ay);
+        _fb.pushSprite(&M5.Display, 0, 0);
+        M5.Display.clearClipRect();
+      }
+    }
+    M5.Display.display();
+    clearDirty();
   }
 
   void tick() {
@@ -346,22 +414,23 @@ private:
         }
         if (_panelOk) {
           skiPanelDraw(_panel, pw, ph);          // own canvas: no lock needed
-          // only touch the screen when the panel actually changed
           uint32_t hs = 2166136261u;
           const uint32_t* p32 = (const uint32_t*)_panel.getBuffer();
           size_t n32 = (size_t)pw * ph / 2;
           for (size_t i = 0; i < n32; i++) hs = (hs ^ p32[i]) * 16777619u;
           if (hs != _panelHash) {
             _panelHash = hs;
+            int px = land ? _lw * K : 0, py = land ? 0 : _lh * K;
             lock();
-            _panel.pushSprite(&M5.Display, land ? _lw * K : 0, land ? 0 : _lh * K);
+            _panel.pushSprite(_d, px, py);
+            mark(px, py, pw, ph);
             unlock();
           }
         }
       }
     }
     lock();
-    M5.Display.display();
+    presentLocked();
     unlock();
   }
 };

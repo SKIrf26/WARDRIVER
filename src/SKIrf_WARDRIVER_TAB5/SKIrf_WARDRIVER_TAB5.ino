@@ -51,6 +51,8 @@
 #include "SKIrf_Tab5_Display.h"
 #include "SKIrf_C5Link.h"
 #include "SKIrf_EspNowBridge.h"  // Tab5: ESP-NOW for the cluster runs on the C5 (the P4 has none)
+#include "SKIrf_HuntC6.h"        // Tab5: Bluetooth from HUNTR/SEEKR's C6 radio firmware, when that is on the C6
+SkiHuntC6 huntC6;
 #include "skirf_mesh.h"       // Core / Node / Solo cluster over ESP-NOW (Piglet-compatible)
 #include <SPI.h>
 #include <SD.h>
@@ -2308,6 +2310,7 @@ void wdHarvestWifi() {
 
 // ---------- BLE: async scan ----------
 bool wdStartBleScan() {
+  if (huntC6.present()) { wdBleScanDone = false; return true; }   // the C6 engine scans all the time
   if (!pBLEScan) return false;
   int duty = proMode ? proBleDuty : wdBleDuty;
   pBLEScan->setActiveScan(proMode ? (duty == 2) : wdBleActive);
@@ -2337,7 +2340,36 @@ bool wdStartBleScan() {
   return ok;
 }
 
+// Advertisements from HUNTR/SEEKR's C6 radio engine, collected since the last sweep
+void wdHarvestBleHunt() {
+  HuntBle e;
+  int seen = 0;
+  char addr[18];
+  for (int budget = SkiHuntC6::RING; budget > 0 && huntC6.pop(e); budget--) {
+    int rssi = e.rssi;
+    if (!proAcceptRssi(rssi, true)) continue;
+    seen++;
+    snprintf(addr, sizeof(addr), "%02x:%02x:%02x:%02x:%02x:%02x", e.mac[0], e.mac[1], e.mac[2], e.mac[3], e.mac[4], e.mac[5]);
+    int s = wdObserve(addr, 3, rssi);
+    if (s == 2) continue;
+    if (unitRole == UNIT_NODE) meshNodePushBle(e.mac, e.name, e.atype, rssi, e.mfgr);
+    else logWigleRow(addr, e.name, "Misc [LE]", 0, rssi, "BLE", e.mfgr);
+    if (s == 0) {
+      sessionBleTotal++;
+      sweepNewBle++;
+      proPushHit(e.name[0] ? e.name : addr, rssi, 'B');
+      scopeAddBlip(addr, rssi, 3);
+    }
+    if (rssi < proRssiSeenMin) proRssiSeenMin = rssi;
+    if (rssi > proRssiSeenMax) proRssiSeenMax = rssi;
+  }
+  wardriveBleCount = seen;
+  wdBleFailed = huntC6.bleErr() != 0;
+  wdBleErr = wdBleFailed ? String("C6 engine error ") + String((int)huntC6.bleErr()) : String("");
+}
+
 void wdHarvestBle() {
+  if (huntC6.present()) { wdHarvestBleHunt(); return; }
   if (!pBLEScan) return;
   BLEScanResults* found = pBLEScan->getResults();
   int seen = 0;
@@ -2475,7 +2507,12 @@ void startWardriving() {
   // with Wi-Fi already running it could fail to start, leaving the run with 0 Bluetooth.
   wdBleFailed = false; wdBleStartFails = 0; wdBleRecoverTried = false; wdBleErr = "";
   wdWifiFailed = false; wdWifiStartFails = 0; wdWifiErr = "";
-  if (pBLEScan == nullptr && unitRole != UNIT_CORE) {   // a Core never scans Bluetooth: keep its RAM
+  if (unitRole != UNIT_CORE) huntC6.probe();   // which C6 firmware? (instant once known)
+  if (huntC6.present() && unitRole != UNIT_CORE) {
+    // HUNTR/SEEKR's C6 firmware: its radio engine scans Bluetooth; the P4's own Bluetooth cannot start
+    huntC6.setBle(true, proMode ? (proBleDuty == 2) : wdBleActive);
+    Serial.println("BLE: from the C6 radio engine (HUNTR/SEEKR firmware)");
+  } else if (pBLEScan == nullptr && unitRole != UNIT_CORE) {   // a Core never scans Bluetooth: keep its RAM
     if (BLEDevice::init("")) pBLEScan = BLEDevice::getScan();
     else {
       wdBleFailed = true;
@@ -2667,6 +2704,14 @@ void pumpWardriveScan() {
     return;
   }
 
+  if (scanPhase == 3 && huntC6.present()) {
+    // the C6 engine has been listening the whole sweep; give Bluetooth its usual window, then collect
+    uint32_t win = proMode ? 1500UL : (uint32_t)wdBleSec * 1000UL;
+    if (now - wdPhaseStartMs < win) return;
+    wdHarvestBle();
+    wdFinishSweep();
+    return;
+  }
   if (scanPhase == 3) {
     uint32_t limit = (uint32_t)(proMode ? 2 : wdBleSec) * 1000UL + 2500UL;
     if (!wdBleScanDone) {
@@ -5723,7 +5768,8 @@ void sdSelfTest() {
   // PSRAM buffer through the on-chip bounce buffer, flushed after each batch.
   showWdgStatusScreen("Testing card...", "With Wi-Fi + Bluetooth on", "", 3, 4, "STORAGE");
   WiFi.mode(WIFI_STA);
-  if (pBLEScan == nullptr) { BLEDevice::init(""); pBLEScan = BLEDevice::getScan(); }
+  if (huntC6.present()) huntC6.setBle(true, false);
+  else if (pBLEScan == nullptr) { BLEDevice::init(""); pBLEScan = BLEDevice::getScan(); }
   delay(300);
   unsigned ramRun = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024;
   wdLogBufInit();
@@ -5960,6 +6006,7 @@ void c6FwRefresh() {
                 c6FwState == 0 ? "match" : (c6FwState == 1 ? "C6 is OLDER: update it in Settings > C6 radio" : (c6FwState == 2 ? "C6 is newer" : "unknown")));
 }
 void c6FwLabel(char* out, size_t n) {
+  if (huntC6.present()) { snprintf(out, n, "HUNTR fw%u", (unsigned)huntC6.fw()); return; }
   if (c6FwState < 0) snprintf(out, n, "Check");
   else if (c6FwState == 1) snprintf(out, n, "Update");
   else snprintf(out, n, "%lu.%lu.%lu", (unsigned long)c6Slave[0], (unsigned long)c6Slave[1], (unsigned long)c6Slave[2]);
@@ -6031,6 +6078,16 @@ bool c6UpdateFromSd(const String& path, const char* verLine, const char*& err) {
 
 void runC6FirmwareScreen() {
   char a[48], b[48];
+  if (huntC6.present()) {
+    // HUNTR/SEEKR's radio firmware: the wardriver works with it (Bluetooth via its engine).
+    // Updating to the stock image would remove HUNTR/SEEKR's RING button, so don't offer it here.
+    snprintf(a, sizeof(a), "HUNTR/SEEKR radio fw %u, BLE %s", (unsigned)huntC6.fw(), huntC6.bleRunning() ? "on" : "idle");
+    snprintf(b, sizeof(b), "%lu adverts, %lu dropped", (unsigned long)huntC6.records(), (unsigned long)huntC6.dropped());
+    showWdgStatusScreen("C6: HUNTR/SEEKR firmware", a, b, -1, 0, "C6 RADIO");
+    beep(1, 40);
+    c6WaitTap(10000);
+    return;
+  }
   showWdgStatusScreen("Checking the C6 radio...", "", "", -1, 0, "C6 RADIO");
   if (!hostedIsInitialized()) { WiFi.mode(WIFI_STA); delay(300); }
   c6FwRefresh();
@@ -6681,6 +6738,7 @@ static volatile int wifiLastDiscReason = 0;
 static bool wifiEvtHooked = false;
 
 void bleShutdown() {
+  if (huntC6.present()) huntC6.setBle(false, false);
   if (!pBLEScan) return;
   pBLEScan->stop();
   pBLEScan->clearResults();
@@ -8243,6 +8301,7 @@ void setup() {
   // 1-minute web portal AP — NON-BLOCKING (tickPortalCountdown in loop)
   startPortalAP();
   c6FwRefresh();   // Tab5: log whether the C6's ESP-Hosted firmware matches this build
+  huntC6.begin();  // Tab5: is HUNTR/SEEKR's C6 radio firmware on the C6? (it answers a ping)
   runPortalCountdown();
 
   // Only force calibration if none is saved
@@ -8262,6 +8321,7 @@ void setup() {
 
 // ---------- loop(): touch dispatch for every screen ----------
 void loop() {
+  huntC6.tick();
   if (upJobPending && (long)(millis() - upJobAt) >= 0) { server.handleClient(); runUploadJob(); return; }
   // Serial: press 'c' + Enter to force touch calibration anytime
   if (Serial.available()) {
