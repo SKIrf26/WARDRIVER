@@ -133,7 +133,7 @@ arduino-cli compile --fqbn espressif:esp32:esp32c5:PSRAM=enabled src/SKIrf_C5_RA
 
 | Area | CYD (ESP32-C5) | Tab5 |
 |---|---|---|
-| Display | ST7789 320x240 over SPI (LovyanGFX) | The same layouts drawn at the panel's own resolution (3x coordinates) by `SKIrf_Tab5_Display.h`, into a full-screen PSRAM canvas with changed-area tracking. A 60 fps task copies only the changed area to the DSI panel and writes it back from the cache once per frame (M5GFX auto display is off). Text uses Saira fonts rendered for the Tab5 at 2.5x; icons are native Material masks; shapes are anti-aliased. Fonts and icons come from `tools/art/tab5_native.py`. The remaining 320 px hold a status panel |
+| Display | ST7789 320x240 over SPI (LovyanGFX) | The same layouts drawn at the panel's own resolution (3x coordinates) by `SKIrf_Tab5_Display.h`, into a full-screen PSRAM canvas with changed-area tracking. A 60 fps task has the P4's PPA (hardware rotate, DMA) copy only the changed area into the DSI frame buffer; a start-up self-test picks the rotation and byte order, and the code falls back to direct drawing if the PPA is unavailable. Text uses Saira fonts rendered for the Tab5 at 2.5x; icons are native Material masks; shapes are anti-aliased. Fonts and icons come from `tools/art/tab5_native.py`. The remaining 320 px hold a status panel |
 | Touch | XPT2046 resistive + calibration | GT911 capacitive. There is no calibration, so the Settings row and the hold-to-calibrate gesture are gone |
 | Orientation | 4 rotations | Still 4. Landscape (default) gives 960x720 plus a side panel; portrait gives 720x960 plus a bottom strip. Changing it restarts the Tab5 |
 | Wi-Fi | C5, both bands, one after the other | C6 sweeps 2.4 GHz + C5 sweeps 5 GHz in parallel (`SKIrf_C5Link.h`) |

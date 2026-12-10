@@ -27,6 +27,10 @@
  * both define the lgfx namespace.
  */
 #include <M5Unified.h>
+#include <driver/ppa.h>
+#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+#include <esp_cache.h>
+#include <esp_heap_caps.h>
 #include "SKIrf_Icons.h"
 #include "SKIrf_Tab5Native.h"
 
@@ -290,11 +294,12 @@ private:
 // ---------------------------------------------------------------------------------------------
 // The panel itself (the sketch's `tft`).
 //
-// Everything is drawn into _fb, a full-screen canvas in PSRAM in the screen's current orientation:
-// fills, text blending and anti-aliasing are plain memory work there, with no rotation per pixel.
-// Each drawing call records the area it touched. A 60 fps task copies just that area onto the
-// panel (one rotated copy, done by M5GFX) and writes it back from the cache. The side panel is
-// drawn into _fb as well.
+// Everything is drawn into _fb, a full-screen canvas in PSRAM in the layout's orientation. Each
+// drawing call records the area it touched. A 60 fps task hands that area to the P4's PPA
+// (hardware scale-rotate-mirror, DMA), which rotates it straight into the DSI frame buffer: the
+// CPU never does the per-pixel rotation. The PPA's rotation / mirror / byte order are found by a
+// self-test at start-up against what M5GFX itself writes, so any Tab5 panel revision works.
+// If the PPA or the test fails, drawing goes straight onto the panel instead (no canvas).
 class SkiTab5Canvas : public SkiGfx {
 public:
   void init() {
@@ -303,8 +308,13 @@ public:
     _dirty = &_dr;
     clearDirty();
     // M5GFX's frame-buffer panel defaults to "auto display" (a cache write-back after every call).
-    // Only the present task writes to the panel, once per frame.
     M5.Display.setAutoDisplay(false);
+    if (!_ppa) {
+      ppa_client_config_t cc = {};
+      cc.oper_type = PPA_OPERATION_SRM;
+      cc.max_pending_trans_num = 1;
+      if (ppa_register_client(&cc, &_ppa) != ESP_OK) _ppa = nullptr;
+    }
     setRotation(0);
     if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiPresent", 6144, this, 3, &_task, 0);
   }
@@ -320,13 +330,13 @@ public:
     M5.Display.setRotation(r);
     if ((M5.Display.width() > M5.Display.height()) != (w > h)) M5.Display.setRotation((r + 1) & 3);
     int dw = M5.Display.width(), dh = M5.Display.height();
-    if (!_fb.getBuffer() || _fb.width() != dw || _fb.height() != dh) {
-      _fb.deleteSprite();
-      _fb.setPsram(true);
-      _fb.setColorDepth(16);
-      _fb.createSprite(dw, dh);
+    _hw = _ppa && ppaSetup(dw, dh);
+    if (_hw) {
+      _d = &_fb;
+    } else {
+      _d = &M5.Display;          // fallback: draw straight onto the panel
     }
-    _d = _fb.getBuffer() ? (LovyanGFX*)&_fb : (LovyanGFX*)&M5.Display;   // no PSRAM: draw straight to the panel
+    Serial.printf("[TAB5] display: %s\n", _hw ? "PPA hardware rotate" : "direct to panel (no PPA)");
     _d->fillScreen(TFT_BLACK);
     _lw = w; _lh = h; _ox = 0; _oy = 0;
     _panelDue = 0;
@@ -365,11 +375,24 @@ private:
   TaskHandle_t _task = nullptr;
   int _rot = 0;
   M5Canvas _fb;
+  uint16_t* _fbMem = nullptr;
+  int _fbW = 0, _fbH = 0;
   DirtyRect _dr;
   M5Canvas _panel;
   bool _panelOk = false;
   unsigned long _panelDue = 0;
   uint32_t _panelHash = 0;
+
+  // PPA (hardware rotate) state
+  ppa_client_handle_t _ppa = nullptr;
+  bool _hw = false;
+  uint16_t* _nat = nullptr;                // DSI frame buffer (native portrait)
+  uint32_t _natLen = 0;
+  int _nw = 0, _nh = 0;                    // native size
+  int _ox0 = 0, _oy0 = 0;                  // native position of logical (0,0)
+  int _xdx = 0, _xdy = 0, _ydx = 0, _ydy = 0;   // native step per logical x / y
+  ppa_srm_rotation_angle_t _ang = PPA_SRM_ROTATION_ANGLE_0;
+  bool _mx = false, _swap = true;
 
   void clearDirty() { _dr.x0 = _dr.y0 = 1 << 30; _dr.x1 = _dr.y1 = -(1 << 30); }
 
@@ -382,17 +405,133 @@ private:
     }
   }
 
+  // Find where M5GFX puts logical pixels in the frame buffer, then find the PPA settings that
+  // reproduce that from a canvas. Returns false (use direct drawing) if anything is off.
+  bool ppaSetup(int dw, int dh) {
+    auto* pnl = M5.Display.getPanel();
+    if (!pnl) return false;
+    auto* dsi = static_cast<lgfx::Panel_DSI*>(pnl);
+    if (!dsi->getBusDSI()) return false;
+    _nat = (uint16_t*)dsi->config_detail().buffer;
+    _nw = pnl->config().memory_width; _nh = pnl->config().memory_height;
+    _natLen = (uint32_t)_nw * _nh * 2;
+    if (!_nat || _nw <= 0 || _nh <= 0 || ((uintptr_t)_nat & 63) || (_natLen & 63)) return false;
+
+    // 1. logical -> native map, from three marker pixels drawn by M5GFX
+    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.drawPixel(0, 0, (uint16_t)0xF800);
+    M5.Display.drawPixel(1, 0, (uint16_t)0x07E0);
+    M5.Display.drawPixel(0, 1, (uint16_t)0x001F);
+    M5.Display.display();
+    int pos[3] = { -1, -1, -1 };
+    const uint16_t mk[3] = { 0xF800, 0x07E0, 0x001F };
+    for (uint32_t i = 0, n = (uint32_t)_nw * _nh; i < n; i++) {
+      uint16_t v = _nat[i];
+      if (!v) continue;
+      for (int k = 0; k < 3; k++) if (v == mk[k] && pos[k] < 0) pos[k] = (int)i;
+    }
+    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.display();
+    if (pos[0] < 0 || pos[1] < 0 || pos[2] < 0) return false;
+    _ox0 = pos[0] % _nw; _oy0 = pos[0] / _nw;
+    _xdx = pos[1] % _nw - _ox0; _xdy = pos[1] / _nw - _oy0;
+    _ydx = pos[2] % _nw - _ox0; _ydy = pos[2] / _nw - _oy0;
+    if (abs(_xdx) + abs(_xdy) != 1 || abs(_ydx) + abs(_ydy) != 1 || (_xdx != 0) == (_ydx != 0)) return false;
+
+    // 2. canvas the size of the screen, cache-line aligned for the DMA
+    if (!_fbMem || _fbW != dw || _fbH != dh) {
+      if (_fbMem) { heap_caps_free(_fbMem); _fbMem = nullptr; }
+      _fbMem = (uint16_t*)heap_caps_aligned_calloc(128, 1, (size_t)dw * dh * 2, MALLOC_CAP_SPIRAM);
+      if (!_fbMem) return false;
+      _fbW = dw; _fbH = dh;
+      _fb.setBuffer(_fbMem, dw, dh, 16);
+    }
+
+    // 3. self-test the PPA on a small pattern drawn the same way (same pixel format)
+    const int TW = 8, TH = 4;
+    M5Canvas t;
+    t.setPsram(true);
+    t.setColorDepth(16);
+    if (!t.createSprite(TW, TH)) return false;
+    for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) t.drawPixel(x, y, (uint16_t)((y * TW + x + 1) * 0x0421));
+    const bool xAlongNx = (_xdx != 0);
+    const int ow = xAlongNx ? TW : TH, oh = xAlongNx ? TH : TW;
+    const size_t OSZ = 1024;
+    uint16_t* o = (uint16_t*)heap_caps_aligned_calloc(128, 1, OSZ, MALLOC_CAP_SPIRAM);
+    if (!o) return false;
+    const int sx = _xdx + _ydx, sy = _xdy + _ydy;     // -1 means that native axis runs backwards
+    const int bx = sx < 0 ? ow - 1 : 0, by = sy < 0 ? oh - 1 : 0;
+    bool found = false;
+    for (int sw = 0; sw < 2 && !found; sw++)
+      for (int an = 0; an < 4 && !found; an++)
+        for (int mx = 0; mx < 2 && !found; mx++) {
+          memset(o, 0, OSZ);
+          esp_cache_msync(o, OSZ, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+          ppa_srm_oper_config_t c = {};
+          c.in.buffer = t.getBuffer(); c.in.pic_w = TW; c.in.pic_h = TH;
+          c.in.block_w = TW; c.in.block_h = TH; c.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+          c.out.buffer = o; c.out.buffer_size = OSZ; c.out.pic_w = ow; c.out.pic_h = oh;
+          c.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+          c.rotation_angle = (ppa_srm_rotation_angle_t)an;
+          c.scale_x = 1.0f; c.scale_y = 1.0f;
+          c.mirror_x = mx; c.byte_swap = (sw == 0);
+          c.mode = PPA_TRANS_MODE_BLOCKING;
+          if (ppa_do_scale_rotate_mirror(_ppa, &c) != ESP_OK) continue;
+          esp_cache_msync(o, OSZ, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+          bool ok = true;
+          for (int y = 0; y < TH && ok; y++) for (int x = 0; x < TW && ok; x++) {
+            int nx = bx + x * _xdx + y * _ydx, ny = by + x * _xdy + y * _ydy;
+            if (o[ny * ow + nx] != (uint16_t)((y * TW + x + 1) * 0x0421)) ok = false;
+          }
+          if (ok) { found = true; _ang = c.rotation_angle; _mx = mx; _swap = c.byte_swap; }
+        }
+    heap_caps_free(o);
+    t.deleteSprite();
+    Serial.printf("[TAB5] PPA self-test: %s (native %dx%d, angle %d, mirror %d, swap %d)\n",
+                  found ? "ok" : "FAILED", _nw, _nh, (int)_ang * 90, (int)_mx, (int)_swap);
+    return found;
+  }
+
+  bool ppaBlit(int ax, int ay, int bx, int by) {
+    // native rectangle covered by the logical one
+    int n1x = _ox0 + ax * _xdx + ay * _ydx, n1y = _oy0 + ax * _xdy + ay * _ydy;
+    int n2x = _ox0 + (bx - 1) * _xdx + (by - 1) * _ydx, n2y = _oy0 + (bx - 1) * _xdy + (by - 1) * _ydy;
+    // make sure the CPU's drawing of those rows has left the cache before the DMA reads it
+    uintptr_t r0 = (uintptr_t)(_fbMem + (size_t)ay * _fbW) & ~(uintptr_t)127;
+    uintptr_t r1 = ((uintptr_t)(_fbMem + (size_t)by * _fbW) + 127) & ~(uintptr_t)127;
+    esp_cache_msync((void*)r0, r1 - r0, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    ppa_srm_oper_config_t c = {};
+    c.in.buffer = _fbMem; c.in.pic_w = _fbW; c.in.pic_h = _fbH;
+    c.in.block_w = bx - ax; c.in.block_h = by - ay;
+    c.in.block_offset_x = ax; c.in.block_offset_y = ay;
+    c.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    c.out.buffer = _nat; c.out.buffer_size = _natLen;
+    c.out.pic_w = _nw; c.out.pic_h = _nh;
+    c.out.block_offset_x = n1x < n2x ? n1x : n2x;
+    c.out.block_offset_y = n1y < n2y ? n1y : n2y;
+    c.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    c.rotation_angle = _ang;
+    c.scale_x = 1.0f; c.scale_y = 1.0f;
+    c.mirror_x = _mx; c.byte_swap = _swap;
+    c.mode = PPA_TRANS_MODE_BLOCKING;
+    return ppa_do_scale_rotate_mirror(_ppa, &c) == ESP_OK;
+  }
+
   void presentLocked() {
     if (_dr.x1 <= _dr.x0 || _dr.y1 <= _dr.y0) return;
-    if (_d == (LovyanGFX*)&_fb) {
-      int fw = (int)_fb.width(), fh = (int)_fb.height();
+    if (_hw) {
       int ax = _dr.x0 > 0 ? _dr.x0 : 0, ay = _dr.y0 > 0 ? _dr.y0 : 0;
-      int bx = _dr.x1 < fw ? _dr.x1 : fw, by = _dr.y1 < fh ? _dr.y1 : fh;
-      if (bx > ax && by > ay) {
-        M5.Display.setClipRect(ax, ay, bx - ax, by - ay);
+      int bx = _dr.x1 < _fbW ? _dr.x1 : _fbW, by = _dr.y1 < _fbH ? _dr.y1 : _fbH;
+      clearDirty();
+      if (bx > ax && by > ay && !ppaBlit(ax, ay, bx, by)) {
+        // PPA refused: put the canvas up once in software and draw directly from now on
+        Serial.println("[TAB5] PPA blit failed; drawing directly");
+        _hw = false;
         _fb.pushSprite(&M5.Display, 0, 0);
-        M5.Display.clearClipRect();
+        _d = &M5.Display;
+        M5.Display.display();
       }
+      return;
     }
     M5.Display.display();
     clearDirty();
