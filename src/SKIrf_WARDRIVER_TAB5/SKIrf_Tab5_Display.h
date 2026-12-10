@@ -263,6 +263,10 @@ public:
     if (!skiDispMux) skiDispMux = xSemaphoreCreateRecursiveMutex();
     _d = &M5.Display;
     _lock = true;
+    // M5GFX's frame-buffer panel defaults to "auto display": a cache write-back of the changed
+    // area after EVERY drawing call. With hundreds of calls per screen that made the UI crawl.
+    // Changes are still tracked; the 20 ms task below writes them back once per frame.
+    M5.Display.setAutoDisplay(false);
     setRotation(0);
     if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiFlush", 6144, this, 2, &_task, 0);
   }
@@ -280,6 +284,7 @@ public:
     M5.Display.fillScreen(TFT_BLACK);
     _lw = w; _lh = h; _ox = 0; _oy = 0;
     _panelDue = 0;
+    _panelHash = 0;
     unlock();
   }
   uint8_t getRotation() const { return (uint8_t)_rot; }
@@ -315,6 +320,7 @@ private:
   M5Canvas _panel;
   bool _panelOk = false;
   unsigned long _panelDue = 0;
+  uint32_t _panelHash = 0;
 
   static void taskThunk(void* p) {
     SkiTab5Canvas* self = (SkiTab5Canvas*)p;
@@ -340,9 +346,17 @@ private:
         }
         if (_panelOk) {
           skiPanelDraw(_panel, pw, ph);          // own canvas: no lock needed
-          lock();
-          _panel.pushSprite(&M5.Display, land ? _lw * K : 0, land ? 0 : _lh * K);
-          unlock();
+          // only touch the screen when the panel actually changed
+          uint32_t hs = 2166136261u;
+          const uint32_t* p32 = (const uint32_t*)_panel.getBuffer();
+          size_t n32 = (size_t)pw * ph / 2;
+          for (size_t i = 0; i < n32; i++) hs = (hs ^ p32[i]) * 16777619u;
+          if (hs != _panelHash) {
+            _panelHash = hs;
+            lock();
+            _panel.pushSprite(&M5.Display, land ? _lw * K : 0, land ? 0 : _lh * K);
+            unlock();
+          }
         }
       }
     }
