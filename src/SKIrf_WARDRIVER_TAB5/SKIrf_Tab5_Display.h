@@ -90,6 +90,7 @@ struct SkiHud {
   uint8_t glow = 0;             // 0..255
 };
 static SkiHud skiHud;
+static void (*skiClearHook)() = nullptr;   // called when the whole screen is cleared (new page)
 
 static inline uint16_t skiBlend565(uint16_t a, uint16_t b, uint8_t t) {
   uint32_t hi = ((a >> 11) * (255 - t) + (b >> 11) * t + 127) / 255;
@@ -212,6 +213,7 @@ public:
   // ---- shapes (CYD coordinates) ----
   void fillScreen(uint16_t c) {
     if (!_d) return;
+    if (_dirty && skiClearHook) skiClearHook();   // the screen itself, not an off-screen canvas
     lock();
     if (skiHud.on && c == 0x0000) skiBgFill(_d, _ox, _oy, _lw * K, _lh * K, _gox, _goy, _grid);
     else _d->fillRect(_ox, _oy, _lw * K, _lh * K, c);

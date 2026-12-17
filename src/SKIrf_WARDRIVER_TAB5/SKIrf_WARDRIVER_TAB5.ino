@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 6  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 7  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -553,7 +553,35 @@ Screen currentScreen = HOME_SCREEN;
 Screen filesReturnTo = SETTINGS_SCREEN;   // Logs can be opened from Home or Settings
 
 
+// ---- Tap click: every button answers a press with the same short click ----
+// Buttons, lists, cards and keys record their area as they are drawn; a new press inside one
+// clicks at once. The list is cleared whenever a page clears the whole screen.
+struct TapZone { int16_t x, y, w, h; };
+TapZone tapZones[48];
+int tapZoneN = 0;
+unsigned long tapClickMs = 0;
+void tapZonesClear() { tapZoneN = 0; }
+void tapZone(int x, int y, int w, int h) {
+  if (w <= 0 || h <= 0) return;
+  for (int i = 0; i < tapZoneN; i++)
+    if (tapZones[i].x == x && tapZones[i].y == y && tapZones[i].w == w && tapZones[i].h == h) return;
+  if (tapZoneN == 48) { memmove(tapZones, tapZones + 1, sizeof(TapZone) * 47); tapZoneN = 47; }
+  tapZones[tapZoneN++] = { (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h };
+}
+void tapClick(int x, int y) {
+  for (int i = 0; i < tapZoneN; i++) {
+    const TapZone& z = tapZones[i];
+    if (x >= z.x - 4 && x <= z.x + z.w + 4 && y >= z.y - 4 && y <= z.y + z.h + 4) {
+      M5.Speaker.tone(2600, 14);   // non-blocking
+      tapClickMs = millis();
+      return;
+    }
+  }
+}
+
 void beep(int times = 1, int duration = 45) {
+  // a single short beep right after the tap click is the same acknowledgement: skip it
+  if (times == 1 && duration <= 45 && millis() - tapClickMs < 200) return;
   for (int i = 0; i < times; i++) {
     M5.Speaker.tone(2200, duration);
     delay(duration + 12);
@@ -777,6 +805,7 @@ void uiDrawLabel(int cx, int cy, int maxW, const char* label,
 
 // Rounded card with a soft top highlight and optional accent rail
 void uiCardOn(SkiGfx &g, int x, int y, int w, int h, uint16_t border, bool rail, uint16_t fill) {
+  if (&g == &tft) tapZone(x, y, w, h);
   (void)rail;
   // Emphasis (accent "border") is shown as a lifted surface, not an outline
   bool lift = (border == getAccent() || border == C_GREEN);
@@ -857,6 +886,7 @@ void drawThemedButton(int x, int y, int w, int h, const char* label,
   int r = min(h / 2, 14);
   char lab[32];
   niceLabel(raw, lab, sizeof(lab));
+  tapZone(x, y, w, h);
   tft.fillRect(x, y, w, h, TFT_BLACK);
   if (skiHud.on) {
     // HUD: chamfered frame. Primary / danger / attention are solid; the rest are an accent
@@ -1513,10 +1543,16 @@ unsigned long lastUiTouchMs = 0;
 
 
 bool getTouchMapped(int &tx, int &ty) {
+  static bool down = false;
+  static unsigned long lastSeen = 0;
   uint16_t lx, ly;
-  if (!tft.getTouch(&lx, &ly)) return false;
+  if (!tft.getTouch(&lx, &ly)) { down = false; return false; }
   tx = constrain((int)lx, 0, tft.width() - 1);
   ty = constrain((int)ly, 0, tft.height() - 1);
+  unsigned long now = millis();
+  if (!down || now - lastSeen > 150) tapClick(tx, ty);   // a new press
+  down = true;
+  lastSeen = now;
   return true;
 }
 
@@ -3467,6 +3503,7 @@ void drawHomePrimary() {
   Rect r = G.primary;
   uint16_t f = wardriveActive ? C_BAD : getAccent();
   uint16_t ink = inkOn(f);
+  tapZone(r.x, r.y, r.w, r.h);
   tft.fillRect(r.x, r.y, r.w, r.h, TFT_BLACK);
   if (skiHud.on) tft.hudPanel(r.x, r.y, r.w, r.h, f, f);
   else tft.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, f);
@@ -4411,6 +4448,7 @@ void listPaint(int top, int bot, int rowH, int count, int &scroll, RowFn row) {
   int contentH = count * rowH;
   int maxS = max(0, contentH - vh);
   scroll = constrain(scroll, 0, maxS);
+  tapZone(0, top, w, vh);
   paintRegion(0, top, w, vh, [&](SkiGfx &g, int bx, int by) {
     int first = scroll / rowH;
     for (int i = first; i < count; i++) {
@@ -4594,7 +4632,7 @@ void drawFilesScreen() {
   bool allOn = (fileBrowserCount > 0 && selN == fileBrowserCount);
   drawThemedButton(12, dy, dw, bh, allOn ? "NONE" : "ALL", getBtnFill(), TFT_WHITE);
   drawThemedButton(12 + dw + gap, dy, dw, bh, "WIGLE", selN ? C_GREEN : getBtnFill(), TFT_WHITE);
-  drawThemedButton(12 + 2 * (dw + gap), dy, dw, bh, "WDGW", getBtnFill(), TFT_WHITE);
+  drawThemedButton(12 + 2 * (dw + gap), dy, dw, bh, "WDGW", selN ? C_GREEN : getBtnFill(), TFT_WHITE);
   const char* delLab = (fileArmDelete == 1) ? "CONFIRM" : "DELETE";
   drawThemedButton(8 + 100, h - 38, w - 16 - 100, 32, delLab, fileArmDelete == 1 ? C_AMBER : getBtnFill(), TFT_WHITE);
   drawBackButton("BACK");
@@ -5324,6 +5362,7 @@ void drawWifiPassScreen() {
     int y = gridY + r * (keyH + keyGap);
     uint16_t kf = blend565(uiCardFill(), TFT_WHITE, 10);
     tft.fillRoundRect(x + 2, y, keyW - 4, keyH, 8, kf);
+    tapZone(x + 2, y, keyW - 4, keyH);
     char ch[2] = { keys[i], 0 };
     tft.setTextDatum(MC_DATUM);
     tft.setFont(F_DK);
@@ -6666,6 +6705,7 @@ void settingsDrawList() {
   int w = tft.width();
   int maxS = settingsMaxScroll();
   settingsScroll = constrain(settingsScroll, 0, maxS);
+  tapZone(0, top, w, bot - top);
   paintRegion(0, top, w, bot - top, [&](SkiGfx &g, int bx, int by) {
     int y = by - settingsScroll + 2;
     uint16_t acc = getAccent();
@@ -8547,6 +8587,7 @@ void setup() {
   loadRecords();
   randomSeed(esp_random());
   paletteRefresh();   // theme (HUD by default) in place before the first frame
+  skiClearHook = tapZonesClear;
   runSplash(2800);
 
   // No portal hotspot at boot any more: start it from Settings when needed.
