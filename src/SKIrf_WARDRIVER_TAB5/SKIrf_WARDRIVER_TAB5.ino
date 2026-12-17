@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 8  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 9  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -555,6 +555,14 @@ bool wdgMeOk = false;
 Screen currentScreen = HOME_SCREEN;
 Screen filesReturnTo = SETTINGS_SCREEN;   // Logs can be opened from Home or Settings
 
+
+SET_LOOP_TASK_STACK_SIZE(24 * 1024);   // deep draw paths (canvases, glowing text) inside touch handlers
+// Crash breadcrumb: the step the main loop is in, kept across a software reset and shown on
+// the boot screen after a crash ("Last restart: crash (panic) at wd tile").
+#include <esp_attr.h>
+__NOINIT_ATTR char skiCrumb[24];
+__NOINIT_ATTR uint32_t skiCrumbMagic;
+#define CRUMB(s) do { strncpy(skiCrumb, (s), sizeof(skiCrumb) - 1); skiCrumb[sizeof(skiCrumb) - 1] = 0; skiCrumbMagic = 0x5C1C0DE5; } while (0)
 
 // ---- Tap click: every button answers a press with the same short click ----
 // Buttons, lists, cards and keys record their area as they are drawn; a new press inside one
@@ -1839,6 +1847,7 @@ bool     wdBleActive = false;
 bool     wdSkipDfsMost = true;   // CAR: skip passive DFS on 2 of 3 sweeps
 
 void applyTransportProfile(int mode) {
+  CRUMB("transport");
   if (mode < WD_XPORT_CAR) mode = WD_XPORT_CAR;
   if (mode > WD_XPORT_WALK) mode = WD_XPORT_WALK;
   wdTransport = mode;
@@ -2695,6 +2704,7 @@ void coreDrain() {
 
 // ---------- Session control ----------
 void startWardriving() {
+  CRUMB("wd start");
   if (wardriveActive) return;
   if (apActive) stopPortalAP();
 
@@ -3238,6 +3248,9 @@ bool settingsIconHit(int tx, int ty, int &outIndex) {
 void paintRegion(int x, int y, int w, int h, std::function<void(SkiGfx&, int, int)> fn) {
   SkiCanvas c(&tft);
   c.setColorDepth(16);
+  // Tab5 canvases are 9x the CYD area: anything over 16 KB goes to PSRAM, so a big region never
+  // takes the internal RAM the Wi-Fi / BLE / C6-link tasks need (an allocation failure there reboots).
+  if ((long)w * h * 9 * 2 > 16 * 1024) c.setPsram(true);
   bool ok = (w > 0 && h > 0) && c.createSprite(w, h);
   if (!ok && w > 0 && h > 0) { c.setPsram(true); ok = c.createSprite(w, h); }
   if (ok) {
@@ -3993,6 +4006,7 @@ String wdStatusSentence() {
 }
 
 void wdDrawTop(SkiGfx &g, int bx, int by, int w, int h) {
+  CRUMB("wd top");
   uint16_t sc = wdStatusColor();
   bool blink = (millis() / 450) & 1;
   int cy = by + h / 2;
@@ -4024,6 +4038,7 @@ void wdDrawTop(SkiGfx &g, int bx, int by, int w, int h) {
 
 // One count tile: band label, the total (font steps down until it fits), last-sweep gain, share bar
 void wdDrawTile(SkiGfx &g, int bx, int by, int w, int h, int i) {
+  CRUMB("wd tile");
   const char* lab[4] = { "2.4 GHz", "5 GHz", "BLE", "Unique" };
   const uint16_t col[4] = { C_W24, C_W5, C_BLE, UI_TEXT };
   long tot[4] = { sessionWifi24Total, sessionWifi5Total, sessionBleTotal, (long)sessionUnique() };
@@ -4073,6 +4088,7 @@ void wdDrawTile(SkiGfx &g, int bx, int by, int w, int h, int i) {
 
 // Waterfall: newest sweep on top, one column per channel, band colours on the panel colour
 void wdDrawWaterfall(SkiGfx &g, int bx, int by, int w, int h) {
+  CRUMB("wd waterfall");
   uint16_t fill = uiCardFill();
   uiCardOn(g, bx, by, w, h, UI_LINE, false, fill);
   g.setFont(F_XS);
@@ -4115,6 +4131,7 @@ void wdDrawWaterfall(SkiGfx &g, int bx, int by, int w, int h) {
 
 // Latest catches: band bar, name, signal
 void wdDrawHits(SkiGfx &g, int bx, int by, int w, int h) {
+  CRUMB("wd hits");
   uint16_t fill = uiCardFill();
   uiCardOn(g, bx, by, w, h, UI_LINE, false, fill);
   g.setFont(F_XS);
@@ -4148,6 +4165,7 @@ void wdDrawHits(SkiGfx &g, int bx, int by, int w, int h) {
 }
 
 void wdDrawButtons(bool force) {
+  CRUMB("wd buttons");
   WdLayout L; wdLayout(L);
   bool armed = wardriveActive && wdStopArmMs && (millis() - wdStopArmMs < 3000);
   int sig = (wardriveActive ? 1 : 0) + (armed ? 2 : 0);
@@ -4195,6 +4213,7 @@ void wdPaintDynamic(bool all) {
 }
 
 void drawWardrivingScreen() {
+  CRUMB("wd screen");
   lanesStop();
   tft.fillScreen(TFT_BLACK);   // (goes full width here: see pageClear)
   WdLayout L; wdLayout(L);
@@ -8776,6 +8795,13 @@ void setup() {
     case ESP_RST_BROWNOUT: bootResetNote = "Last restart: power dip (brownout)"; break;
     default: break;
   }
+  static char noteBuf[64];
+  if (bootResetNote && skiCrumbMagic == 0x5C1C0DE5 && skiCrumb[0]) {
+    skiCrumb[sizeof(skiCrumb) - 1] = 0;
+    snprintf(noteBuf, sizeof(noteBuf), "%s at %s", bootResetNote, skiCrumb);
+    bootResetNote = noteBuf;
+  }
+  CRUMB("boot");
   if (bootResetNote) Serial.printf("[TAB5] %s\n", bootResetNote);
   delay(200);
   Serial.println("\n=== WARDRIVER BOOT ===");
@@ -8870,6 +8896,7 @@ void setup() {
 
 // ---------- loop(): touch dispatch for every screen ----------
 void loop() {
+  CRUMB("loop");
   huntC6.tick();
   if (upJobPending && (long)(millis() - upJobAt) >= 0) { server.handleClient(); runUploadJob(); return; }
   // Serial: press 'c' + Enter to force touch calibration anytime
