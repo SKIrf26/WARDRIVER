@@ -492,11 +492,24 @@ public:
     _grid = true; _gox = 0; _goy = 0;
     _d->fillScreen(TFT_BLACK);
     _lw = w; _lh = h; _ox = 0; _oy = 0;
+    _wide = false;
     _panelDue = 0;
     _panelHash = 0;
     mark(0, 0, dw, dh);
     unlock();
   }
+  // Full-width page (landscape only): the layout gets all 1280 px and the side panel steps
+  // aside. Turning it off brings the panel straight back.
+  void setWide(bool on) {
+    if (!(_rot & 1)) on = false;
+    if (on == _wide) return;
+    lock();
+    _wide = on;
+    _lw = on ? M5.Display.width() / K : 320;
+    if (!on) { _panelHash = 0; _panelDue = 0; }
+    unlock();
+  }
+  bool isWide() const { return _wide; }
   uint8_t getRotation() const { return (uint8_t)_rot; }
 
   void setBrightness(uint8_t b) { M5.Display.setBrightness(b); }
@@ -527,6 +540,7 @@ public:
 private:
   TaskHandle_t _task = nullptr;
   int _rot = 0;
+  bool _wide = false;
   M5Canvas _fb;
   uint16_t* _fbMem = nullptr;
   int _fbW = 0, _fbH = 0;
@@ -710,7 +724,7 @@ private:
 
   void tick() {
     unsigned long now = millis();
-    if (skiPanelDraw && (long)(now - _panelDue) >= 0) {
+    if (skiPanelDraw && !_wide && (long)(now - _panelDue) >= 0) {
       _panelDue = now + 500;
       bool land = (_rot & 1);
       int pw = land ? M5.Display.width() - _lw * K : M5.Display.width();

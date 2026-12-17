@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 7  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 8  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -128,7 +128,8 @@ struct DragState { bool down, drag; int x0, y0, s0; unsigned long last; };
 typedef std::function<void(SkiGfx&, int idx, int x, int y, int w, int h)> RowFn;
 struct StatLine { const char* lab; char val[28]; uint16_t col; };
 struct GpsGeom { Rect card[6]; Rect compass; Rect sig; };
-struct WdLayout { Rect status, hero, band[3], prog, gps, lane, side, btnMain, btnHome; bool land; };
+struct WdLayout { Rect status, hero, band[3], prog, gps, lane, side, btnMain, btnHome; bool land;
+                  bool wide; Rect top, tile[4], wf, hits; int tiles; };   // wide: full-width "Spectrum" live run
 
 // ---------- Fonts and colours ----------
 // ---- Type scale (one family, anti-aliased). *_CAPS-style: UI fonts render all caps.
@@ -431,8 +432,10 @@ struct ProHit {
   char name[18];
   int rssi;
   char kind; // W or B
+  uint8_t band; // 1 = 2.4 GHz, 2 = 5 GHz, 3 = BLE (0 unknown)
 };
-ProHit proHits[5];
+#define PRO_HITS 8
+ProHit proHits[PRO_HITS];
 uint8_t proHitN = 0;
 uint8_t proHitHead = 0;
 int  proSweepCount = 0;
@@ -561,6 +564,12 @@ TapZone tapZones[48];
 int tapZoneN = 0;
 unsigned long tapClickMs = 0;
 void tapZonesClear() { tapZoneN = 0; }
+// Every page starts by clearing the screen: reset the tap areas, and give the live run the
+// full width (the side panel comes back on any other page).
+void pageClear() {
+  tapZoneN = 0;
+  tft.setWide(currentScreen == WARDRIVING_SCREEN);
+}
 void tapZone(int x, int y, int w, int h) {
   if (w <= 0 || h <= 0) return;
   for (int i = 0; i < tapZoneN; i++)
@@ -2334,14 +2343,15 @@ static bool proGpsAccOk() {
   return true;
 }
 
-static void proPushHit(const char* name, int rssi, char kind) {
+static void proPushHit(const char* name, int rssi, char kind, uint8_t band = 0) {
   ProHit &h = proHits[proHitHead];
   memset(h.name, 0, sizeof(h.name));
   strncpy(h.name, (name && name[0]) ? name : "--", sizeof(h.name) - 1);
   h.rssi = rssi;
   h.kind = kind;
-  proHitHead = (proHitHead + 1) % 5;
-  if (proHitN < 5) proHitN++;
+  h.band = band ? band : (kind == 'B' ? 3 : 1);
+  proHitHead = (proHitHead + 1) % PRO_HITS;
+  if (proHitN < PRO_HITS) proHitN++;
 }
 
 // Decide whether an observation is written: new MAC, or a much stronger
@@ -2428,6 +2438,40 @@ bool wdStartWifiScan() {
   return wdLocalScanning || wdC5Scanning;
 }
 
+// ---- Channel waterfall (live run): one row per sweep, one column per Wi-Fi channel ----
+static const uint8_t WF_CH5[] = { 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
+                                  128, 132, 136, 140, 144, 149, 153, 157, 161, 165 };
+#if SKIRF_TAB5_5GHZ
+#define WF_BINS (14 + (int)sizeof(WF_CH5))
+#else
+#define WF_BINS 14
+#endif
+#define WF_ROWS 56
+uint16_t wfCur[WF_BINS];             // this sweep: RSSI-weighted sightings per channel
+uint8_t wfRows[WF_ROWS][WF_BINS];    // finished sweeps, newest at wfHead
+int wfHead = -1, wfCount = 0;
+uint32_t wfVersion = 0;
+static int wfBin(int ch) {
+  if (ch >= 1 && ch <= 14) return ch - 1;
+#if SKIRF_TAB5_5GHZ
+  for (int i = 0; i < (int)sizeof(WF_CH5); i++) if (WF_CH5[i] == ch) return 14 + i;
+#endif
+  return -1;
+}
+static void wfSee(int ch, int rssi) {
+  int b = wfBin(ch);
+  if (b < 0) return;
+  int wgt = constrain((rssi + 96) / 4, 1, 16);
+  wfCur[b] = (uint16_t)min(60000, wfCur[b] + wgt);
+}
+static void wfPushRow() {
+  wfHead = (wfHead + 1) % WF_ROWS;
+  for (int i = 0; i < WF_BINS; i++) { wfRows[wfHead][i] = (uint8_t)min(255, wfCur[i] * 10); wfCur[i] = 0; }
+  if (wfCount < WF_ROWS) wfCount++;
+  wfVersion++;
+}
+static void wfReset() { memset(wfCur, 0, sizeof(wfCur)); wfHead = -1; wfCount = 0; wfVersion++; }
+
 // One access point from either radio (the Tab5's C6 or the C5 on the link)
 static void wdTakeAp(const uint8_t* bssid, const char* ssid, wifi_auth_mode_t auth, int ch, int rssi, int& seen24, int& seen5) {
   char mac[18];
@@ -2438,6 +2482,7 @@ static void wdTakeAp(const uint8_t* bssid, const char* ssid, wifi_auth_mode_t au
     if (!proAcceptRssi(rssi, false)) return;
     if (proMode && proSkipOpen && auth == WIFI_AUTH_OPEN) return;
     if (is5) seen5++; else seen24++;
+    wfSee(ch, rssi);
     snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
              bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
     int s = wdObserve(mac, is5 ? 2 : 1, rssi);
@@ -2447,7 +2492,7 @@ static void wdTakeAp(const uint8_t* bssid, const char* ssid, wifi_auth_mode_t au
     if (s == 0) {
       if (is5) { sessionWifi5Total++; sweepNew5++; } else { sessionWifi24Total++; sweepNew24++; }
       sessionWifiTotal++;
-      proPushHit(ssid[0] ? ssid : mac, rssi, 'W');
+      proPushHit(ssid[0] ? ssid : mac, rssi, 'W', is5 ? 2 : 1);
       scopeAddBlip(mac, rssi, is5 ? 2 : 1);
       if (rssi > wdBestRssi) { wdBestRssi = rssi; strncpy(wdBestName, ssid[0] ? ssid : mac, sizeof(wdBestName) - 1); }
     }
@@ -2614,7 +2659,7 @@ void coreDrain() {
       if (is5) { sessionWifi5Total++; sweepNew5++; } else { sessionWifi24Total++; sweepNew24++; }
       sessionWifiTotal++;
       newRows++;
-      proPushHit(w.ssid[0] ? w.ssid : mac, rssi, 'W');
+      proPushHit(w.ssid[0] ? w.ssid : mac, rssi, 'W', is5 ? 2 : 1);
       scopeAddBlip(mac, rssi, is5 ? 2 : 1);
       if (rssi > wdBestRssi) { wdBestRssi = rssi; strncpy(wdBestName, w.ssid[0] ? w.ssid : mac, sizeof(wdBestName) - 1); }
     }
@@ -2722,6 +2767,7 @@ void startWardriving() {
   proRssiSeenMin = 0;
   proRssiSeenMax = -127;
   proHitN = 0;
+  wfReset();
   proHitHead = 0;
   rowsLogged = 0;
   wdDistM = 0;
@@ -2808,6 +2854,7 @@ void wdTrackDistance() {
 }
 
 static void wdFinishSweep() {
+  wfPushRow();
   wdLogFlush();
   lastWardriveScan = millis();
   wdLastSweepMs = lastWardriveScan - wdSweepStartMs;
@@ -3654,10 +3701,28 @@ void drawWdModeScreen() {
 unsigned long wdStopArmMs = 0;
 unsigned long wdUiLastTick = 0;
 int wdBtnSig = -1;
+bool wdForceWf = false;
 
 void wdLayout(WdLayout &L) {
   int W = tft.width(), H = tft.height();
   L.land = (W > H);
+  L.wide = tft.isWide();
+  if (L.wide) {
+    // Spectrum layout on the full 1280 px: status strip + buttons, count tiles, waterfall + hits
+    L.btnMain = { W - 12 - 104, 5, 104, 30 };
+    L.btnHome = { L.btnMain.x - 8 - 76, 5, 76, 30 };
+    L.top = { 0, 0, L.btnHome.x - 6, 40 };
+    L.prog = { 0, 40, W, 2 };
+    L.tiles = WD_BANDS + 1;
+    int gap = 8, tw = (W - 24 - gap * (L.tiles - 1)) / L.tiles;
+    for (int i = 0; i < L.tiles; i++) L.tile[i] = { 12 + i * (tw + gap), 48, tw, 72 };
+    int by = 128, bh = H - by - 8;
+    L.wf = { 12, by, 262, bh };
+    L.hits = { 12 + 262 + 8, by, W - 24 - 262 - 8, bh };
+    L.status = L.hero = L.gps = L.lane = L.side = { 0, 0, 0, 0 };
+    for (int i = 0; i < 3; i++) L.band[i] = { 0, 0, 0, 0 };
+    return;
+  }
   if (!L.land) {
     L.hero = { 0, 50, W, 74 };
     L.status = { 14, 126, W - 28, 18 };
@@ -3898,7 +3963,7 @@ void drawLastHits(int x, int y, int w, int maxRows) {
     }
     int shown = (proHitN < maxRows) ? proHitN : maxRows;
     for (int i = 0; i < shown; i++) {
-      int idx = (proHitHead + 5 - 1 - i) % 5;
+      int idx = (proHitHead + PRO_HITS - 1 - i) % PRO_HITS;
       ProHit &hit = proHits[idx];
       int yy = by + i * 14 + 2;
       g.setTextColor(hit.kind == 'B' ? C_BLE : proCyan, TFT_BLACK);
@@ -3913,6 +3978,173 @@ void drawLastHits(int x, int y, int w, int maxRows) {
       g.setTextDatum(TL_DATUM);
     }
   });
+}
+
+// ---- Wide ("Spectrum") live run painters ----
+String wdStatusSentence() {
+  String s2 = wdStatusText();
+  if (s2 == "READY") s2 = String(wdTransportLabel(-1)) + " profile, ready";
+  else if (s2 == "RECORDING") s2 = "Recording";
+  else if (s2 == "SCAN BLE") s2 = "Scanning Bluetooth";
+  else if (s2.startsWith("SCAN")) { s2.replace("SCAN", "Scanning"); s2.replace("GHZ", "GHz"); }
+  else if (s2 == "WAITING FOR GPS") s2 = gpsLinkState() == 2 ? "No data from the GPS - check wiring" : "Waiting for a GPS fix";
+  else if (s2 == "WAIT GPS SATS") s2 = "Waiting for more satellites";
+  return s2;
+}
+
+void wdDrawTop(SkiGfx &g, int bx, int by, int w, int h) {
+  uint16_t sc = wdStatusColor();
+  bool blink = (millis() / 450) & 1;
+  int cy = by + h / 2;
+  if (wardriveActive && (blink || wdWaitingGps)) g.fillRect(bx + 12, cy - 3, 7, 7, sc);
+  else g.drawRect(bx + 12, cy - 3, 7, 7, sc);
+  char t[16];
+  if (wardriveActive) fmtDur(millis() - wdStartMs, t, sizeof(t)); else snprintf(t, sizeof(t), "--:--");
+  g.setFont(F_L);
+  g.setTextDatum(ML_DATUM);
+  g.setTextColor(wardriveActive ? UI_TEXT : UI_DIM, TFT_BLACK);
+  int tw = g.drawString(t, bx + 26, cy + 1);
+  int tx = bx + 26 + tw + 14, room = w - (tx - bx) - 6;
+  String s1 = wdStatusSentence();
+  char b[64];
+  if (gpsValid) snprintf(b, sizeof(b), "%d sats  -  %.0f mph  -  %.1f mi  -  sweep %.1fs", gpsSats, gpsSpeed, wdDistM / 1609.344,
+                         wdLastSweepMs / 1000.0f);
+  else snprintf(b, sizeof(b), "%d sats  -  logging pauses until GPS locks", gpsSats);
+  String s2 = b;
+  g.setFont(F_XS);
+  g.setTextDatum(BL_DATUM);
+  while (s1.length() > 3 && g.textWidth(s1.c_str()) > room) s1 = s1.substring(0, s1.length() - 3) + "..";
+  while (s2.length() > 3 && g.textWidth(s2.c_str()) > room) s2 = s2.substring(0, s2.length() - 3) + "..";
+  g.setTextColor(sc == C_OK ? UI_TEXT : sc, TFT_BLACK);
+  g.drawString(s1.c_str(), tx, cy - 1);
+  g.setTextDatum(TL_DATUM);
+  g.setTextColor(UI_MUTE, TFT_BLACK);
+  g.drawString(s2.c_str(), tx, cy + 2);
+}
+
+// One count tile: band label, the total (font steps down until it fits), last-sweep gain, share bar
+void wdDrawTile(SkiGfx &g, int bx, int by, int w, int h, int i) {
+  const char* lab[4] = { "2.4 GHz", "5 GHz", "BLE", "Unique" };
+  const uint16_t col[4] = { C_W24, C_W5, C_BLE, UI_TEXT };
+  long tot[4] = { sessionWifi24Total, sessionWifi5Total, sessionBleTotal, (long)sessionUnique() };
+  int nw[3] = { sweepNew24, sweepNew5, sweepNewBle };
+  uint16_t fill = uiCardFill();
+  uiCardOn(g, bx, by, w, h, UI_LINE, false, fill);
+  bool live = wardriveActive && ((scanPhase == 1 && i < 2) || (scanPhase == 3 && i == 2));
+  g.setFont(F_XS);
+  g.setTextDatum(TL_DATUM);
+  g.setTextColor(i == 3 ? UI_MUTE : col[i], fill);
+  g.drawString(lab[i], bx + 8, by + 6);
+  if (live) g.fillRect(bx + 8 + g.textWidth(lab[i]) + 5, by + 9, 4, 4, col[i]);
+  char nb[16];
+  fmtNum((uint32_t)tot[i], nb, sizeof(nb));
+  // one size for every tile: the largest that fits the longest total, so the row stays even
+  const lgfx::IFont* steps[4] = { F_XL, F_L, F_M, F_S };
+  int widest = 0;
+  for (int j = 0; j < 4; j++) {
+    if (j == 1 && WD_BANDS == 2) continue;
+    char t2[16];
+    fmtNum((uint32_t)tot[j], t2, sizeof(t2));
+    if (strlen(t2) > strlen(nb) || j == i) { if ((int)strlen(t2) > widest) widest = strlen(t2); }
+  }
+  char probe[16];
+  memset(probe, '8', widest); probe[widest] = 0;
+  if (widest > 3) probe[widest - 4] = ',';
+  int k = 0;
+  g.setFont(steps[0]);
+  while (k < 3 && (g.textWidth(nb) > w - 16 || g.textWidth(probe) > w - 16)) g.setFont(steps[++k]);
+  g.setTextDatum(ML_DATUM);
+  g.setTextColor(wardriveActive || tot[i] ? col[i] : UI_DIM, fill);
+  g.drawString(nb, bx + 8, by + h / 2 + 2);
+  char d[24];
+  if (i < 3) snprintf(d, sizeof(d), nw[i] > 0 ? "+%d last sweep" : "--", nw[i]);
+  else snprintf(d, sizeof(d), "%lu rows", (unsigned long)rowsLogged);
+  g.setFont(F_XS);
+  g.setTextDatum(BL_DATUM);
+  g.setTextColor(i < 3 && nw[i] > 0 ? C_NEW : UI_MUTE, fill);
+  g.drawString(d, bx + 8, by + h - 7);
+  if (i < 3) {
+    long mx = max(1L, max(tot[0], max(tot[1], tot[2])));
+    int bw = w - 16, fw = (int)(bw * (tot[i] / (float)mx));
+    g.fillRect(bx + 8, by + h - 5, bw, 2, blend565(fill, col[i], 50));
+    if (fw > 1) g.fillRect(bx + 8, by + h - 5, fw, 2, col[i]);
+  }
+}
+
+// Waterfall: newest sweep on top, one column per channel, band colours on the panel colour
+void wdDrawWaterfall(SkiGfx &g, int bx, int by, int w, int h) {
+  uint16_t fill = uiCardFill();
+  uiCardOn(g, bx, by, w, h, UI_LINE, false, fill);
+  g.setFont(F_XS);
+  g.setTextDatum(TL_DATUM);
+  g.setTextColor(UI_MUTE, fill);
+  g.drawString(SKIRF_TAB5_5GHZ ? "Waterfall  -  channels 1 - 165" : "Waterfall  -  channels 1 - 14", bx + 8, by + 5);
+  int gx = bx + 8, gy = by + 20, gw = w - 16, gh = h - 20 - 16;
+  int cw = gw / WF_BINS;
+  if (cw < 1) cw = 1;
+  gw = cw * WF_BINS;
+  int rh = 2, rows = min(WF_ROWS, gh / rh);
+  g.fillRect(gx, gy, gw, rows * rh, blend565(fill, TFT_BLACK, 80));
+  for (int r = 0; r < rows && r < wfCount; r++) {
+    const uint8_t* row = wfRows[(wfHead - r + WF_ROWS) % WF_ROWS];
+    int y = gy + r * rh;
+    for (int c = 0; c < WF_BINS; c++) {
+      if (!row[c]) continue;
+      g.fillRect(gx + c * cw, y, cw - (cw > 3 ? 1 : 0), rh, blend565(fill, c < 14 ? C_W24 : C_W5, row[c]));
+    }
+  }
+  if (WF_BINS > 14) g.drawFastVLine(gx + 14 * cw - 1, gy - 2, rows * rh + 4, UI_LINE);
+  int ly = gy + rows * rh + 3;
+  g.setTextColor(C_W24, fill);
+  g.drawString("1", gx, ly);
+  g.setTextDatum(TR_DATUM);
+  g.drawString("14", gx + 14 * cw - 3, ly);
+  if (WF_BINS > 14) {
+    g.setTextColor(C_W5, fill);
+    g.setTextDatum(TL_DATUM);
+    g.drawString("36", gx + 14 * cw + 2, ly);
+    g.setTextDatum(TR_DATUM);
+    g.drawString("165", gx + gw, ly);
+  }
+  if (!wfCount) {
+    g.setTextDatum(MC_DATUM);
+    g.setTextColor(UI_DIM, blend565(fill, TFT_BLACK, 80));
+    g.drawString(wardriveActive ? "First sweep coming in" : "Starts with the run", gx + gw / 2, gy + rows * rh / 2);
+  }
+}
+
+// Latest catches: band bar, name, signal
+void wdDrawHits(SkiGfx &g, int bx, int by, int w, int h) {
+  uint16_t fill = uiCardFill();
+  uiCardOn(g, bx, by, w, h, UI_LINE, false, fill);
+  g.setFont(F_XS);
+  g.setTextDatum(TL_DATUM);
+  g.setTextColor(UI_MUTE, fill);
+  g.drawString("Latest", bx + 8, by + 5);
+  int rowH = 12, y0 = by + 20, rows = min((int)proHitN, (h - 24) / rowH);
+  if (!proHitN) {
+    g.setTextColor(UI_DIM, fill);
+    g.drawString("Nothing yet", bx + 8, y0 + 2);
+    return;
+  }
+  for (int i = 0; i < rows; i++) {
+    const ProHit &hit = proHits[(proHitHead + PRO_HITS - 1 - i) % PRO_HITS];
+    int y = y0 + i * rowH;
+    uint16_t bc = hit.band == 2 ? C_W5 : (hit.band == 3 ? C_BLE : C_W24);
+    g.fillRect(bx + 8, y + 1, 3, rowH - 3, bc);
+    char rs[8];
+    snprintf(rs, sizeof(rs), "%d", hit.rssi);
+    g.setTextDatum(TR_DATUM);
+    g.setTextColor(UI_MUTE, fill);
+    int rw = g.textWidth(rs);
+    g.drawString(rs, bx + w - 8, y);
+    String nm = hit.name;
+    int room = w - 8 - 16 - rw - 6;
+    while (nm.length() > 3 && g.textWidth(nm.c_str()) > room) nm = nm.substring(0, nm.length() - 3) + "..";
+    g.setTextDatum(TL_DATUM);
+    g.setTextColor(UI_TEXT, fill);
+    g.drawString(nm.c_str(), bx + 16, y);
+  }
 }
 
 void wdDrawButtons(bool force) {
@@ -3930,6 +4162,22 @@ void wdDrawButtons(bool force) {
 
 void wdPaintDynamic(bool all) {
   WdLayout L; wdLayout(L);
+  if (L.wide) {
+    static uint32_t wfDrawn = 0xFFFFFFFF;
+    paintRegion(L.top.x, L.top.y, L.top.w, L.top.h, [&](SkiGfx &g, int bx, int by) { wdDrawTop(g, bx, by, L.top.w, L.top.h); });
+    paintRegion(L.prog.x, L.prog.y, L.prog.w, L.prog.h, [&](SkiGfx &g, int bx, int by) { wdDrawProgress(g, bx, by, L.prog.w, L.prog.h); });
+    if (!all) return;
+    for (int i = 0; i < L.tiles; i++) {
+      int di = (WD_BANDS == 2 && i == 1) ? 2 : (WD_BANDS == 2 && i == 2 ? 3 : i);   // no 5 GHz: 2.4, BLE, unique
+      paintRegion(L.tile[i].x, L.tile[i].y, L.tile[i].w, L.tile[i].h, [&](SkiGfx &g, int bx, int by) { wdDrawTile(g, bx, by, L.tile[i].w, L.tile[i].h, di); });
+    }
+    if (all == true && (wfDrawn != wfVersion || wdForceWf)) {
+      wfDrawn = wfVersion; wdForceWf = false;
+      paintRegion(L.wf.x, L.wf.y, L.wf.w, L.wf.h, [&](SkiGfx &g, int bx, int by) { wdDrawWaterfall(g, bx, by, L.wf.w, L.wf.h); });
+    }
+    paintRegion(L.hits.x, L.hits.y, L.hits.w, L.hits.h, [&](SkiGfx &g, int bx, int by) { wdDrawHits(g, bx, by, L.hits.w, L.hits.h); });
+    return;
+  }
   paintRegion(L.status.x, L.status.y, L.status.w, L.status.h, [&](SkiGfx &g, int bx, int by) { wdDrawStatus(g, bx, by, L.status.w, L.status.h); });
   paintRegion(L.prog.x, L.prog.y, L.prog.w, L.prog.h, [&](SkiGfx &g, int bx, int by) { wdDrawProgress(g, bx, by, L.prog.w, L.prog.h); });
   if (!all) return;
@@ -3948,9 +4196,17 @@ void wdPaintDynamic(bool all) {
 
 void drawWardrivingScreen() {
   lanesStop();
-  tft.fillScreen(TFT_BLACK);
-  drawTitleBar("WARDRIVING");
+  tft.fillScreen(TFT_BLACK);   // (goes full width here: see pageClear)
   WdLayout L; wdLayout(L);
+  if (L.wide) {
+    paletteRefresh();
+    wdForceWf = true;
+    wdPaintDynamic(true);
+    wdBtnSig = -1;
+    wdDrawButtons(true);
+    return;
+  }
+  drawTitleBar("WARDRIVING");
   wdPaintDynamic(true);
   wdBtnSig = -1;
   wdDrawButtons(true);
@@ -3978,6 +4234,7 @@ void wdUiTick() {
   if (now - lastGpsPaint > 1000) {
     lastGpsPaint = now;
     WdLayout L; wdLayout(L);
+    if (L.wide) { wdDrawButtons(false); return; }
     paintRegion(L.gps.x, L.gps.y, L.gps.w, L.gps.h, [&](SkiGfx &g, int bx, int by) { wdDrawGps(g, bx, by, L.gps.w, L.gps.h); });
     if (L.land) paintRegion(L.side.x, L.side.y, L.side.w, L.side.h, [&](SkiGfx &g, int bx, int by) { wdDrawSide(g, bx, by, L.side.w, L.side.h); });
   }
@@ -8587,7 +8844,7 @@ void setup() {
   loadRecords();
   randomSeed(esp_random());
   paletteRefresh();   // theme (HUD by default) in place before the first frame
-  skiClearHook = tapZonesClear;
+  skiClearHook = pageClear;
   runSplash(2800);
 
   // No portal hotspot at boot any more: start it from Settings when needed.
