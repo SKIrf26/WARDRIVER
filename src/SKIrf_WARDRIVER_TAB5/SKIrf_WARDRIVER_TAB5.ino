@@ -70,7 +70,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 3  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 4  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -8301,11 +8301,11 @@ void setup() {
   randomSeed(esp_random());
   runSplash(2800);
 
-  // 1-minute web portal AP — NON-BLOCKING (tickPortalCountdown in loop)
-  startPortalAP();
+  // No portal hotspot at boot any more: start it from Settings when needed.
+  // Bring up the link to the C6 (no AP) so its firmware can be checked.
+  if (!hostedIsInitialized()) hostedInitWiFi();
   c6FwRefresh();   // Tab5: log whether the C6's ESP-Hosted firmware matches this build
   huntC6.begin();  // Tab5: is HUNTR/SEEKR's C6 radio firmware on the C6? (it answers a ping)
-  runPortalCountdown();
 
   // Only force calibration if none is saved
   if (!calLoaded) {
