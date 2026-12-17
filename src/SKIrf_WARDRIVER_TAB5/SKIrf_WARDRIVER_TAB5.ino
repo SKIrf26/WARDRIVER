@@ -70,6 +70,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
+#define SKIRF_BUILD        "T5 build 3  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -7522,7 +7523,7 @@ void handleApiStatus() {
   uint64_t used = sd ? SD.usedBytes() : LittleFS.usedBytes();
   uint64_t total = sd ? SD.totalBytes() : LittleFS.totalBytes();
   String j; j.reserve(400 + n * 60);
-  j += "{\"v\":" + jsonStr(SKIRF_VERSION) + ",\"ap\":" + String(apActive ? "true" : "false");
+  j += "{\"v\":" + jsonStr(SKIRF_VERSION) + ",\"build\":" + jsonStr(SKIRF_BUILD) + ",\"ap\":" + String(apActive ? "true" : "false");
   j += ",\"store\":{\"kind\":\"" + String(sd ? "SD" : "flash") + "\",\"used\":" + String((double)used, 0) + ",\"total\":" + String((double)total, 0) + "}";
   j += ",\"gps\":{\"fix\":" + String(gpsValid ? "true" : "false") + ",\"sats\":" + String(gpsSats) +
        ",\"lat\":" + String(gpsLat, 6) + ",\"lng\":" + String(gpsLng, 6) + "}";
@@ -8182,6 +8183,7 @@ void drawSplashText() {
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(UI_MUTE);
   tft.drawString(SKIRF_TAB5_5GHZ ? SKIRF_VERSION "   TAB5  2.4 + 5 GHz  BLE" : SKIRF_VERSION "   TAB5  2.4 GHz  BLE", w / 2, cy + 43);
+  tft.drawString(SKIRF_BUILD, w / 2, cy + 56);
   uiResetFont();
 }
 
@@ -8230,6 +8232,7 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 // ---------- setup() ----------
 void setup() {
   Serial.begin(115200);
+  Serial.println("[TAB5] SKIrf Wardriver " SKIRF_VERSION "  " SKIRF_BUILD);
   delay(200);
   Serial.println("\n=== WARDRIVER BOOT ===");
   fileNames = psStringArray(MAX_LOG_FILES);
