@@ -455,9 +455,18 @@ public:
       cc.oper_type = PPA_OPERATION_SRM;
       cc.max_pending_trans_num = 1;
       if (ppa_register_client(&cc, &_ppa) != ESP_OK) _ppa = nullptr;
+      if (_ppa) {
+        _ppaDone = xSemaphoreCreateBinary();
+        ppa_event_callbacks_t cb = {};
+        cb.on_trans_done = ppaDoneIsr;
+        if (!_ppaDone || ppa_client_register_event_callbacks(_ppa, &cb) != ESP_OK) {
+          ppa_unregister_client(_ppa);
+          _ppa = nullptr;
+        }
+      }
     }
     setRotation(0);
-    if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiPresent", 6144, this, 3, &_task, 0);
+    if (!_task) xTaskCreatePinnedToCore(taskThunk, "skiPresent", 16384, this, 3, &_task, 0);
   }
 
   // CYD rotations: 0/2 portrait (240 x 320), 1/3 landscape (320 x 240)
@@ -471,7 +480,7 @@ public:
     M5.Display.setRotation(r);
     if ((M5.Display.width() > M5.Display.height()) != (w > h)) M5.Display.setRotation((r + 1) & 3);
     int dw = M5.Display.width(), dh = M5.Display.height();
-    _hw = _ppa && ppaSetup(dw, dh);
+    _hw = _ppa && !_ppaStuck && ppaSetup(dw, dh);
     if (_hw) {
       _d = &_fb;
     } else {
@@ -534,6 +543,26 @@ private:
   int _ox0 = 0, _oy0 = 0;                  // native position of logical (0,0)
   int _xdx = 0, _xdy = 0, _ydx = 0, _ydy = 0;   // native step per logical x / y
   ppa_srm_rotation_angle_t _ang = PPA_SRM_ROTATION_ANGLE_0;
+  SemaphoreHandle_t _ppaDone = nullptr;
+  static bool ppaDoneIsr(ppa_client_handle_t, ppa_event_data_t*, void* user) {
+    BaseType_t woke = pdFALSE;
+    xSemaphoreGiveFromISR((SemaphoreHandle_t)user, &woke);
+    return woke == pdTRUE;
+  }
+  // Run one PPA job; give up after 250 ms instead of waiting for ever
+  bool ppaRun(ppa_srm_oper_config_t& c) {
+    c.mode = PPA_TRANS_MODE_NON_BLOCKING;
+    c.user_data = _ppaDone;
+    xSemaphoreTake(_ppaDone, 0);
+    if (ppa_do_scale_rotate_mirror(_ppa, &c) != ESP_OK) return false;
+    if (xSemaphoreTake(_ppaDone, pdMS_TO_TICKS(250)) != pdTRUE) {
+      Serial.println("[TAB5] PPA job timed out");
+      _ppaStuck = true;
+      return false;
+    }
+    return true;
+  }
+  bool _ppaStuck = false;
   bool _mx = false, _swap = true;
 
   void clearDirty() { _dr.x0 = _dr.y0 = 1 << 30; _dr.x1 = _dr.y1 = -(1 << 30); }
@@ -617,8 +646,7 @@ private:
           c.rotation_angle = (ppa_srm_rotation_angle_t)an;
           c.scale_x = 1.0f; c.scale_y = 1.0f;
           c.mirror_x = mx; c.byte_swap = (sw == 0);
-          c.mode = PPA_TRANS_MODE_BLOCKING;
-          if (ppa_do_scale_rotate_mirror(_ppa, &c) != ESP_OK) continue;
+          if (!ppaRun(c)) { if (_ppaStuck) return false; continue; }
           esp_cache_msync(o, OSZ, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
           bool ok = true;
           for (int y = 0; y < TH && ok; y++) for (int x = 0; x < TW && ok; x++) {
@@ -655,8 +683,7 @@ private:
     c.rotation_angle = _ang;
     c.scale_x = 1.0f; c.scale_y = 1.0f;
     c.mirror_x = _mx; c.byte_swap = _swap;
-    c.mode = PPA_TRANS_MODE_BLOCKING;
-    return ppa_do_scale_rotate_mirror(_ppa, &c) == ESP_OK;
+    return ppaRun(c);
   }
 
   void presentLocked() {
@@ -694,7 +721,11 @@ private:
           _panelOk = _panel.createSprite(pw, ph) != nullptr;
         }
         if (_panelOk) {
-          skiPanelDraw(_panel, pw, ph);          // own canvas: no lock needed
+          // Under the lock: the panel has its own canvas, but the VLW fonts are shared with the
+          // main screen and keep a read position, so two tasks drawing text at once corrupt it.
+          lock();
+          skiPanelDraw(_panel, pw, ph);
+          unlock();
           uint32_t hs = 2166136261u;
           const uint32_t* p32 = (const uint32_t*)_panel.getBuffer();
           size_t n32 = (size_t)pw * ph / 2;

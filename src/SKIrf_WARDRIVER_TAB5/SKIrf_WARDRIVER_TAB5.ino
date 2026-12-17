@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 5  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 6  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -308,6 +308,7 @@ static const SkiTheme SKI_THEME_HUD = {
   48, 30,
 };
 bool hudTheme = true;   // default look; Settings > Theme switches back to the colour themes
+const char* bootResetNote = nullptr;   // set at boot after a crash, watchdog or brownout
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
 uint16_t wdgwText   = C565(0, 255, 255);  // electric cyan
 int brightness = 255;
@@ -8417,6 +8418,10 @@ void drawSplashText() {
   tft.setTextColor(UI_MUTE);
   tft.drawString(SKIRF_TAB5_5GHZ ? SKIRF_VERSION "   TAB5  2.4 + 5 GHz  BLE" : SKIRF_VERSION "   TAB5  2.4 GHz  BLE", w / 2, cy + 43);
   tft.drawString(SKIRF_BUILD, w / 2, cy + 56);
+  if (bootResetNote) {
+    tft.setTextColor(C_WARN, TFT_BLACK);
+    tft.drawString(bootResetNote, w / 2, cy + 70);
+  }
   uiResetFont();
 }
 
@@ -8466,6 +8471,15 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 void setup() {
   Serial.begin(115200);
   Serial.println("[TAB5] SKIrf Wardriver " SKIRF_VERSION "  " SKIRF_BUILD);
+  switch (esp_reset_reason()) {     // why the last session ended, if it was not a normal start
+    case ESP_RST_PANIC:    bootResetNote = "Last restart: crash (panic)"; break;
+    case ESP_RST_INT_WDT:  bootResetNote = "Last restart: interrupt watchdog"; break;
+    case ESP_RST_TASK_WDT: bootResetNote = "Last restart: task watchdog"; break;
+    case ESP_RST_WDT:      bootResetNote = "Last restart: watchdog"; break;
+    case ESP_RST_BROWNOUT: bootResetNote = "Last restart: power dip (brownout)"; break;
+    default: break;
+  }
+  if (bootResetNote) Serial.printf("[TAB5] %s\n", bootResetNote);
   delay(200);
   Serial.println("\n=== WARDRIVER BOOT ===");
   fileNames = psStringArray(MAX_LOG_FILES);
