@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 9  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 10  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -574,8 +574,10 @@ unsigned long tapClickMs = 0;
 void tapZonesClear() { tapZoneN = 0; }
 // Every page starts by clearing the screen: reset the tap areas, and give the live run the
 // full width (the side panel comes back on any other page).
+extern bool titleHasStatus;
 void pageClear() {
   tapZoneN = 0;
+  titleHasStatus = false;   // only pages that draw a title bar (drawTitleBar) get the status dots
   tft.setWide(currentScreen == WARDRIVING_SCREEN);
 }
 void tapZone(int x, int y, int w, int h) {
