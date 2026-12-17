@@ -66,11 +66,12 @@ SkiHuntC6 huntC6;
 #include "SKIrf_Sprites.h"
 #include "SKIrf_Icons.h"
 #include "SKIrf_Fonts.h"
+#include "SKIrf_HudFonts.h"  // Tab5 HUD theme: Orbitron for titles, buttons, big numbers
 #include "SKIrf_Web.h"     // web portal page, fonts and logo (tools/web/make_web_assets.py)   // Saira Semi Condensed smooth fonts (SIL OFL 1.1)
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 4  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 5  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -144,6 +145,9 @@ const lgfx::IFont* F_XL = &fntXL;
 const lgfx::IFont* F_DS = &fntDS;
 const lgfx::IFont* F_DK = &fntDK;
 bool fontsReady = false;
+const lgfx::IFont* fontHud[3] = {};
+const lgfx::IFont* fontSaira[3] = {};
+const lgfx::IFont* fontOrb[2] = {};
 void initFonts() {
   if (fontsReady) return;
   fwXS = lgfx::PointerWrapper(VLW_XS, sizeof(VLW_XS)); fntXS.loadFont(&fwXS);
@@ -167,7 +171,29 @@ void initFonts() {
     nf[i].loadFont(&nw[i]);
     skiFontPair(tw[i].logical, &nf[i]);
   }
+  // HUD theme faces (Orbitron) for M / L / XL; the Saira twins are kept to switch back
+  static lgfx::PointerWrapper hw[3];
+  static lgfx::VLWfont hf[3];
+  const uint8_t* hd[3] = { HUDN_M, HUDN_L, HUDN_XL };
+  size_t hn[3] = { sizeof(HUDN_M), sizeof(HUDN_L), sizeof(HUDN_XL) };
+  for (int i = 0; i < 3; i++) {
+    hw[i] = lgfx::PointerWrapper(hd[i], hn[i]);
+    hf[i].loadFont(&hw[i]);
+    fontHud[i] = &hf[i];
+    fontSaira[i] = &nf[2 + i];
+  }
+  fontOrb[0] = &nf[7]; fontOrb[1] = &nf[8];
   fontsReady = true;
+}
+// HUD on: Orbitron for buttons (M), titles (L) and hero numbers (XL); titles, numbers and the
+// wordmark glow. Off: the Saira faces, no glow.
+void hudFonts(bool on) {
+  if (!fontsReady) return;
+  skiFontSet(F_M, on ? fontHud[0] : fontSaira[0], false);
+  skiFontSet(F_L, on ? fontHud[1] : fontSaira[1], on);
+  skiFontSet(F_XL, on ? fontHud[2] : fontSaira[2], on);
+  skiFontSet(&fonts::Orbitron_Light_24, fontOrb[0], on);
+  skiFontSet(&fonts::Orbitron_Light_32, fontOrb[1], on);
 }
 
 // Panel-correct RGB565 from an intended on-glass colour.
@@ -266,6 +292,22 @@ bool highContrast = false;
 uint16_t accentColor = C565(64, 240, 150);
 // WDGWars dual theme: pink chrome + cyan text
 bool wdgwTheme = false;
+// ---- HUD theme (designed in the Tab5 theme studio; colours are on-glass RGB) ----
+struct SkiTheme {
+  uint8_t bg[3], panel[3], text[3], muted[3], accent[3], line[3], band24[3], band5[3], ble[3];
+  uint8_t radius, lineW, chamfer;   // native px
+  uint8_t glow, scanlines, grid;    // 0..255
+  uint8_t gridSize, animFps;
+};
+static const SkiTheme SKI_THEME_HUD = {
+  { 7, 10, 9 }, { 14, 20, 18 }, { 226, 236, 230 }, { 111, 130, 121 },
+  { 255, 106, 43 }, { 36, 49, 44 },
+  { 89, 240, 192 }, { 255, 106, 43 }, { 154, 168, 255 },
+  5, 2, 19,
+  128, 0, 128,
+  48, 30,
+};
+bool hudTheme = true;   // default look; Settings > Theme switches back to the colour themes
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
 uint16_t wdgwText   = C565(0, 255, 255);  // electric cyan
 int brightness = 255;
@@ -523,12 +565,15 @@ void setBrightness(int val) {
   tft.setBrightness((uint8_t)brightness);
 }
 
+#define TC(a) C565(a[0], a[1], a[2])
 uint16_t getAccent() {
   if (proMode) return proFrame;
+  if (hudTheme) return TC(SKI_THEME_HUD.accent);
   return wdgwTheme ? wdgwChrome : accentColor;
 }
 uint16_t getTextAccent() {
   if (proMode) return proText;
+  if (hudTheme) return TC(SKI_THEME_HUD.accent);
   return wdgwTheme ? wdgwText : accentColor;
 }
 uint16_t getBtnFill() { return TFT_BLACK; }  // sentinel: "normal" button
@@ -572,7 +617,42 @@ uint16_t hsv565(float h, float s, float v) {
   return C565((uint8_t)((r + m) * 255), (uint8_t)((g + m) * 255), (uint8_t)((b + m) * 255));
 }
 uint16_t getAccent();
+uint16_t blend565(uint16_t a, uint16_t b, uint8_t t);
+// Push the HUD theme into the display layer (backdrop, grid, chamfers, glow, fonts)
+void hudApply() {
+  static int last = -1;
+  bool on = hudTheme && !proMode;
+  if (on) {
+    const SkiTheme& t = SKI_THEME_HUD;
+    skiHud.bg = TC(t.bg);
+    skiHud.grid = blend565(TC(t.bg), TC(t.line), t.grid);
+    skiHud.gridSize = t.gridSize;
+    skiHud.cut = t.chamfer;
+    skiHud.lw = t.lineW;
+    skiHud.glow = t.glow;
+  }
+  skiHud.on = on;
+  if ((int)on != last) { last = on; hudFonts(on); }
+}
 void paletteRefresh() {
+  hudApply();
+  if (skiHud.on) {
+    const SkiTheme& t = SKI_THEME_HUD;
+    UI_CARD  = TC(t.panel);
+    UI_CARD2 = blend565(TC(t.panel), TC(t.text), 22);
+    UI_LINE  = TC(t.line);
+    UI_TEXT  = TC(t.text);
+    UI_MUTE  = TC(t.muted);
+    UI_DIM   = blend565(TC(t.bg), TC(t.muted), 170);
+    C_W24 = TC(t.band24);
+    C_W5  = TC(t.band5);
+    C_BLE = TC(t.ble);
+    C_NEW = blend565(TC(t.accent), TFT_WHITE, 120);
+    C_OK  = TC(t.band24);
+    C_WARN = C565(255, 196, 64);
+    C_BAD  = C565(255, 64, 88);
+    return;
+  }
   uint8_t r, g, b;
   rgbOf565(getAccent(), r, g, b);
   float h, s, v;
@@ -619,6 +699,7 @@ uint16_t uiRaisedFill() { return blend565(uiCardFill(), TFT_WHITE, 18); }
 uint16_t inkOn(uint16_t bg) {
   uint32_t a = bg >> 11, b = (bg >> 5) & 63, c = bg & 31;
   uint32_t lum = a * 2 + b * 2 + c * 2;   // channel order agnostic, rough
+  if (skiHud.on) return lum > 100 ? skiHud.bg : UI_TEXT;   // HUD: dark caps on solid accent
   return lum > 150 ? C565(8, 10, 14) : UI_TEXT;
 }
 // Border colour for normal (non-hot) cards/buttons
@@ -698,6 +779,10 @@ void uiCardOn(SkiGfx &g, int x, int y, int w, int h, uint16_t border, bool rail,
   (void)rail;
   // Emphasis (accent "border") is shown as a lifted surface, not an outline
   bool lift = (border == getAccent() || border == C_GREEN);
+  if (skiHud.on) {   // HUD: chamfered panel with a hairline edge; emphasis = accent edge
+    g.hudPanel(x, y, w, h, lift ? blend565(fill, getAccent(), 26) : fill, lift ? getAccent() : UI_LINE);
+    return;
+  }
   g.fillRoundRect(x, y, w, h, 10, lift ? blend565(fill, TFT_WHITE, 16) : fill);
 }
 void uiCard(int x, int y, int w, int h, uint16_t border, bool rail = true) {
@@ -709,8 +794,14 @@ void uiPill(int x, int y, int w, int h, const char* label,
             uint16_t border, uint16_t tc, bool lit = false, int icon = -1) {
   (void)icon; (void)lit;
   uint16_t fill = uiCardFill();
-  tft.fillRoundRect(x, y, w, h, h / 2, fill);
-  tft.fillCircle(x + 9, y + h / 2, 3, border);
+  if (skiHud.on) {   // HUD tag: small chamfer, square status light
+    tft.fillRect(x, y, w, h, TFT_BLACK);
+    tft.hudPanel(x, y, w, h, fill, blend565(fill, border, 120), 9);
+    tft.fillRect(x + 7, y + h / 2 - 2, 4, 4, border);
+  } else {
+    tft.fillRoundRect(x, y, w, h, h / 2, fill);
+    tft.fillCircle(x + 9, y + h / 2, 3, border);
+  }
   tft.setFont(F_XS);
   tft.setTextDatum(ML_DATUM);
   tft.setTextColor(tc, fill);
@@ -766,6 +857,36 @@ void drawThemedButton(int x, int y, int w, int h, const char* label,
   char lab[32];
   niceLabel(raw, lab, sizeof(lab));
   tft.fillRect(x, y, w, h, TFT_BLACK);
+  if (skiHud.on) {
+    // HUD: chamfered frame. Primary / danger / attention are solid; the rest are an accent
+    // frame over the grid with accent caps; Back / Home are a quieter frame with a chevron.
+    uint16_t acc = getAccent();
+    if (nav) {
+      tft.hudPanel(x, y, w, h, 0x0000, blend565(UI_LINE, acc, 150), 12);
+      drawBackChevron(x + 10, y + h / 2, acc);
+      tft.setFont(F_M);
+      if (tft.textWidth(lab) > w - 30) tft.setFont(F_S);
+      tft.setTextDatum(ML_DATUM);
+      tft.setTextColor(UI_TEXT, TFT_BLACK);
+      tft.drawString(lab, x + 23, y + h / 2 + 1);
+      uiResetFont();
+      return;
+    }
+    bool solid = go || danger || warn;
+    uint16_t edge = danger ? C_BAD : (warn ? C_WARN : acc);
+    tft.hudPanel(x, y, w, h, solid ? edge : 0x0000, edge);
+    uint16_t tc = solid ? inkOn(edge) : edge;
+    uint16_t tb = solid ? edge : TFT_BLACK;
+    tft.setTextSize(1);
+    tft.setFont(F_M);
+    if (tft.textWidth(lab) > w - 12) tft.setFont(F_S);
+    if (tft.textWidth(lab) > w - 6) tft.setFont(F_XS);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(tc, tb);
+    tft.drawString(lab, x + w / 2, y + h / 2 + 1);
+    uiResetFont();
+    return;
+  }
   if (nav) {
     // ghost button: just a chevron and a word
     tft.setFont(F_M);
@@ -870,6 +991,19 @@ void drawTitleBar(const char* title) {
   tft.setTextDatum(ML_DATUM);
   tft.setFont(F_L);
   if (tft.textWidth(t) > rightEdge - 14) tft.setFont(F_M);
+  if (skiHud.on) {
+    // HUD: glowing accent title over a ruled line with tick marks
+    uint16_t acc = getAccent();
+    tft.setTextColor(acc, TFT_BLACK);
+    tft.drawString(t, 14, 21);
+    int lx = 14, lw = w - 28;
+    tft.drawFastHLine(lx, 40, lw, UI_LINE);
+    for (int tx = lx; tx < lx + lw; tx += 16) tft.fillRect(tx, 37, 1, 3, UI_LINE);
+    tft.fillRect(lx, 39, 34, 2, acc);
+    uiResetFont();
+    drawTitleStatus(true);
+    return;
+  }
   tft.setTextColor(proMode ? proText : UI_TEXT, TFT_BLACK);
   tft.drawString(t, 14, 22);
   // the signature: a short accent dash under every title
@@ -1176,6 +1310,7 @@ bool loadCalibration() {
     highContrast = false; // contrast option removed
     accentColor = migrateAccent(calPrefs.getUShort("acc", accentColor));
     wdgwTheme = calPrefs.getBool("wdgw", false);
+    hudTheme = calPrefs.getBool("hud", true);
     proMode = calPrefs.getBool("pro", false);
     proWifiOn = calPrefs.getBool("pWifi", true);
     proBleOn = calPrefs.getBool("pBle", true);
@@ -1224,6 +1359,7 @@ bool loadCalibration() {
   highContrast = false; // contrast option removed
   accentColor = migrateAccent(doc["accentColor"] | accentColor);
   wdgwTheme = doc["wdgwTheme"] | false;
+  hudTheme = doc["hudTheme"] | true;
   preferredRotation = doc["rotation"] | 0;
   calRotation = doc["calRotation"] | preferredRotation;
   Serial.println("Cal loaded from SD");
@@ -1252,6 +1388,7 @@ void saveCalibration() {
   calPrefs.putBool("hc", highContrast);
   calPrefs.putUShort("acc", accentColor);
   calPrefs.putBool("wdgw", wdgwTheme);
+  calPrefs.putBool("hud", hudTheme);
   // clear flags left by themes that were removed before Beta 1
   calPrefs.putBool("lcars", false);
   calPrefs.putBool("kitt", false);
@@ -1295,6 +1432,7 @@ void saveCalibration() {
   doc["highContrast"] = highContrast;
   doc["accentColor"] = accentColor;
   doc["wdgwTheme"] = wdgwTheme;
+  doc["hudTheme"] = hudTheme;
   doc["rotation"] = preferredRotation;
   doc["calRotation"] = calRotation;
   serializeJson(doc, f);
@@ -3019,6 +3157,7 @@ void paintRegion(int x, int y, int w, int h, std::function<void(SkiGfx&, int, in
   bool ok = (w > 0 && h > 0) && c.createSprite(w, h);
   if (!ok && w > 0 && h > 0) { c.setPsram(true); ok = c.createSprite(w, h); }
   if (ok) {
+    c.setGridOrigin(x, y);      // HUD backdrop grid lines up with the screen's
     c.fillScreen(TFT_BLACK);
     fn(c, 0, 0);
     c.pushSprite(x, y);
@@ -3110,6 +3249,80 @@ void scopeAddBlip(const char* mac, int rssi, uint8_t kind) {
 
 uint16_t blipColor(uint8_t kind) { return kind == 3 ? C_BLE : (kind == 2 ? C_W5 : C_W24); }
 
+// HUD radar: grid backdrop, hairline rings and crosshair, a trailing sweep wedge, square
+// contacts in their band colour that flare when the arm passes and fade over ~14 s.
+void scopeRenderHud(SkiCanvas &g, int S, unsigned long now) {
+  uint16_t acc = getAccent();
+  uint16_t bg = skiHud.bg;
+  int c = S / 2, R = S / 2 - 3;
+  g.setGridOrigin(scopeRect.x, scopeRect.y);
+  g.fillScreen(TFT_BLACK);
+  g.fillCircle(c, c, R, blend565(bg, acc, 10));
+  g.drawCircle(c, c, R, blend565(bg, acc, 170));
+  g.drawCircle(c, c, R * 3 / 4, UI_LINE);
+  g.drawCircle(c, c, R / 2, UI_LINE);
+  g.drawCircle(c, c, R / 4, UI_LINE);
+  g.drawFastHLine(c - R, c, 2 * R, UI_LINE);
+  g.drawFastVLine(c, c - R, 2 * R, UI_LINE);
+  for (int d = 0; d < 360; d += 10) {
+    float a = d * DEG_TO_RAD;
+    int len = (d % 90 == 0) ? 8 : (d % 30 == 0 ? 5 : 2);
+    g.drawLine(c + (int)((R - len) * cosf(a)), c + (int)((R - len) * sinf(a)),
+               c + (int)(R * cosf(a)), c + (int)(R * sinf(a)), d % 90 == 0 ? acc : blend565(bg, acc, 110));
+  }
+  float period = wardriveActive ? 2600.0f : 5200.0f;
+  float sweep = fmodf(now / period * 360.0f, 360.0f);
+  auto wedge = [&](float span, uint16_t col) {          // trailing wedge, split across 0 degrees
+    float a0 = sweep - span;
+    if (a0 >= 0) g.fillArc(c, c, 0, R - 2, a0, sweep, col);
+    else { g.fillArc(c, c, 0, R - 2, a0 + 360.0f, 360.0f, col); if (sweep > 0) g.fillArc(c, c, 0, R - 2, 0, sweep, col); }
+  };
+  wedge(40.0f, blend565(bg, acc, 34));
+  wedge(14.0f, blend565(bg, acc, 60));
+  g.drawLine(c, c, c + (int)((R - 2) * cosf(sweep * DEG_TO_RAD)), c + (int)((R - 2) * sinf(sweep * DEG_TO_RAD)), acc);
+  for (int i = 0; i < 28; i++) {
+    Blip &b = scopeBlips[i];
+    if (!b.t) continue;
+    unsigned long age = now - b.t;
+    if (age > 14000) { b.t = 0; continue; }
+    float ba = b.ang * (360.0f / 256.0f);
+    float since = fmodf(sweep - ba + 360.0f, 360.0f);
+    float glow = 1.0f - since / 360.0f;
+    float life = 1.0f - age / 14000.0f;
+    uint8_t lvl = (uint8_t)(50 + 205 * glow * life);
+    float rr = b.rad / 255.0f * (R - 6);
+    int bx = c + (int)(rr * cosf(ba * DEG_TO_RAD));
+    int by = c + (int)(rr * sinf(ba * DEG_TO_RAD));
+    uint16_t col = blend565(bg, blipColor(b.kind), lvl);
+    if (age < 1600) g.drawRect(bx - 4, by - 4, 9, 9, blend565(bg, C_NEW, (uint8_t)(255 - age * 255 / 1600)));
+    g.fillRect(bx - 1, by - 1, 3, 3, col);
+  }
+  // centre readout on a small chamfered plate
+  g.hudPanel(c - 30, c - 19, 60, 38, UI_CARD, blend565(UI_CARD, acc, 120), 9);
+  g.setTextDatum(MC_DATUM);
+  if (wardriveActive) {
+    char n[16];
+    fmtNum(sessionUnique(), n, sizeof(n));
+    g.setFont(F_L);
+    if (g.textWidth(n) > 56) g.setFont(F_M);
+    g.setTextColor(UI_TEXT);
+    g.drawString(n, c, c - 5);
+    g.setFont(F_XS);
+    g.setTextColor(UI_MUTE);
+    g.drawString("unique", c, c + 11);
+  } else {
+    g.setFont(F_S);
+    g.setTextColor(gpsValid ? C_OK : UI_TEXT);
+    g.drawString(gpsValid ? "Ready" : "No fix", c, c - 5);
+    g.setFont(F_XS);
+    g.setTextColor(UI_MUTE);
+    char b[16];
+    snprintf(b, sizeof(b), "%d sats", gpsSats);
+    g.drawString(b, c, c + 10);
+  }
+  g.pushSprite(scopeRect.x, scopeRect.y);
+}
+
 void scopeRender() {
   int S = scopeRect.w;
   if (scopeCanvas.width() != S || !scopeCanvas.getBuffer()) {
@@ -3122,6 +3335,7 @@ void scopeRender() {
   uint16_t acc = getAccent();
   int c = S / 2, R = S / 2 - 3;
   unsigned long now = millis();
+  if (skiHud.on) { scopeRenderHud(g, S, now); return; }
   g.fillScreen(TFT_BLACK);
   // phosphor disc + rings
   g.fillCircle(c, c, R, blend565(TFT_BLACK, acc, 16));
@@ -3253,7 +3467,8 @@ void drawHomePrimary() {
   uint16_t f = wardriveActive ? C_BAD : getAccent();
   uint16_t ink = inkOn(f);
   tft.fillRect(r.x, r.y, r.w, r.h, TFT_BLACK);
-  tft.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, f);
+  if (skiHud.on) tft.hudPanel(r.x, r.y, r.w, r.h, f, f);
+  else tft.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, f);
   // play triangle / rec dot as the only glyph on the screen
   int gx = r.x + 22, gy = r.y + r.h / 2;
   if (wardriveActive) tft.fillCircle(gx, gy, 5, ink);
@@ -4255,31 +4470,31 @@ const uint16_t colorOptions[] = {
   C565(226, 230, 238), // Chrome
   C565(255, 0, 255)    // WDGW (pink + cyan)
 };
-const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW" };
-const int colorCount = 9;
+const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW", "HUD" };
+const int colorCount = 10;   // 9 = HUD (Tab5 theme studio)
 DragState themeDrag = {};
 void themeGeom(int &top, int &bot) { top = 54; bot = tft.height() - 46; }
 
 void themePaintList() {
   int top, bot; themeGeom(top, bot);
   listPaint(top, bot, 44, colorCount, colorScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
-    bool selected = (i == 8) ? wdgwTheme : (!wdgwTheme && accentColor == colorOptions[i]);
+    bool selected = (i == 9) ? hudTheme : (i == 8) ? (!hudTheme && wdgwTheme) : (!hudTheme && !wdgwTheme && accentColor == colorOptions[i]);
     uint16_t fill = selected ? uiRaisedFill() : uiCardFill();
     int rh = h - 6;
     g.fillRoundRect(x, y + 3, w, rh, rh / 2, fill);
     int cx = x + 22, cy = y + 3 + rh / 2;
-    uint16_t a = (i == 8) ? wdgwChrome : colorOptions[i];
+    uint16_t a = (i == 9) ? TC(SKI_THEME_HUD.accent) : (i == 8) ? wdgwChrome : colorOptions[i];
     g.fillCircle(cx, cy, 8, a);
     if (i == 8) g.fillArc(cx, cy, 8, 0, 270, 90, wdgwText);
     g.setFont(F_M);
     g.setTextDatum(ML_DATUM);
     g.setTextColor(UI_TEXT, fill);
     g.drawString(colorNames[i], x + 42, cy + 1);
-    if (i == 8) {
+    if (i == 8 || i == 9) {
       g.setFont(F_XS);
       g.setTextDatum(MR_DATUM);
       g.setTextColor(UI_DIM, fill);
-      g.drawString("pink + cyan", x + w - (selected ? 34 : 16), cy + 1);
+      g.drawString(i == 8 ? "pink + cyan" : "tactical, grid", x + w - (selected ? 34 : 16), cy + 1);
     }
     if (selected) drawIconOn(g, ICON_CHECK, 14, x + w - 26, cy - 7, getAccent(), fill);
   });
@@ -4293,8 +4508,16 @@ void drawUIColorScreen() {
   listHint("Drag to scroll");
 }
 
+void applyHudTheme() {
+  hudTheme = true;
+  wdgwTheme = false;
+  saveCalibration();
+  beep(2, 60);
+  drawUIColorScreen();
+}
+
 void themeTap(int i) {
-  if (i == 8) applyWdgwTheme(); else applyUIColor(colorOptions[i]);
+  if (i == 9) applyHudTheme(); else if (i == 8) applyWdgwTheme(); else applyUIColor(colorOptions[i]);
 }
 
 // ---------- Logs (files) ----------
@@ -4853,6 +5076,7 @@ void scrollListsTouch(bool touching, int tx, int ty) {
 void applyUIColor(uint16_t c) {
   accentColor = c;
   wdgwTheme = false;
+  hudTheme = false;
   saveCalibration();
   beep(2, 60);
   drawUIColorScreen();
@@ -4860,6 +5084,7 @@ void applyUIColor(uint16_t c) {
 
 void applyWdgwTheme() {
   wdgwTheme = true;
+  hudTheme = false;
   accentColor = wdgwChrome;
   saveCalibration();
   beep(2, 60);
@@ -6414,6 +6639,7 @@ void settingsValue(int action, char* out, size_t n) {
       if (!wdgwTheme) {
         for (int i = 0; i < 8; i++) if (colorOptions[i] == accentColor) nm = colorNames[i];
       }
+      if (hudTheme) nm = "HUD";
       snprintf(out, n, "%s", nm);
       break;
     }
@@ -8051,8 +8277,14 @@ static void panelRow(M5Canvas& g, int x, int& y, int w, const char* label, const
 
 static int panelCard(M5Canvas& g, int x, int y, int w, int rows, const char* title, uint16_t col) {
   int h = 48 + rows * PANEL_ROW + 8;
-  g.fillSmoothRoundRect(x, y, w, h, 18, UI_CARD);
-  g.drawRoundRect(x, y, w, h, 18, blend565(UI_CARD, col, 90));
+  if (skiHud.on) {
+    skiChamferFill(&g, x, y, w, h, skiHud.cut, UI_CARD);
+    skiChamferLine(&g, x, y, w, h, skiHud.cut, skiHud.lw, blend565(UI_CARD, col, 130));
+    g.fillRect(x + skiHud.cut + 6, y, 40, skiHud.lw + 1, col);   // HUD: accent tab on the top edge
+  } else {
+    g.fillSmoothRoundRect(x, y, w, h, 18, UI_CARD);
+    g.drawRoundRect(x, y, w, h, 18, blend565(UI_CARD, col, 90));
+  }
   g.setFont(skiNative(F_XS));
   g.setTextDatum(ML_DATUM);
   g.setTextColor(col);
@@ -8061,8 +8293,9 @@ static int panelCard(M5Canvas& g, int x, int y, int w, int rows, const char* tit
 }
 
 void drawTab5Panel(M5Canvas& g, int w, int h) {
-  g.fillScreen(TFT_BLACK);
   bool land = h > w;                 // tall strip on the right in landscape
+  if (skiHud.on) skiBgFill(&g, 0, 0, w, h, land ? tft.width() * 3 : 0, land ? 0 : tft.height() * 3, true);
+  else g.fillScreen(TFT_BLACK);
   uint16_t acc = getAccent();
   char b[48];
   const int pad = 12, gap = 14;
@@ -8299,6 +8532,7 @@ void setup() {
 
   loadRecords();
   randomSeed(esp_random());
+  paletteRefresh();   // theme (HUD by default) in place before the first frame
   runSplash(2800);
 
   // No portal hotspot at boot any more: start it from Settings when needed.

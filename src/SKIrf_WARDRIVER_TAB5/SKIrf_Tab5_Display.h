@@ -42,6 +42,7 @@ struct SkiFontPair {
   const lgfx::IFont* logical;
   const lgfx::IFont* native;
   int hL, hN;            // line heights (CYD px, Tab5 px)
+  bool glow;             // gets the HUD halo (titles, big numbers)
 };
 static SkiFontPair skiFonts[12];
 static int skiFontN = 0;
@@ -54,7 +55,13 @@ static int skiFontHeight(const lgfx::IFont* f) {
 }
 static void skiFontPair(const lgfx::IFont* logical, const lgfx::IFont* native) {
   if (skiFontN >= (int)(sizeof(skiFonts) / sizeof(skiFonts[0]))) return;
-  skiFonts[skiFontN++] = { logical, native, skiFontHeight(logical), skiFontHeight(native) };
+  skiFonts[skiFontN++] = { logical, native, skiFontHeight(logical), skiFontHeight(native), false };
+}
+// Swap the native face behind a CYD font (theme fonts), and mark fonts that glow.
+static void skiFontSet(const lgfx::IFont* logical, const lgfx::IFont* native, bool glow) {
+  for (int i = 0; i < skiFontN; i++) if (skiFonts[i].logical == logical) {
+    skiFonts[i].native = native; skiFonts[i].hN = skiFontHeight(native); skiFonts[i].glow = glow;
+  }
 }
 static const SkiFontPair* skiFontFind(const lgfx::IFont* f) {
   for (int i = 0; i < skiFontN; i++) if (skiFonts[i].logical == f) return &skiFonts[i];
@@ -67,6 +74,66 @@ static const lgfx::IFont* skiNative(const lgfx::IFont* f) {
 }
 
 static SemaphoreHandle_t skiDispMux = nullptr;
+
+// ---------------------------------------------------------------------------------------------
+// HUD theme (set by the sketch from its SkiTheme). While on:
+//  - "black" (TFT_BLACK) fills paint the theme background and its grid instead, so every screen
+//    that clears to black gets the HUD backdrop, and text that clears its own background keeps it;
+//  - cards and buttons can be drawn as chamfered panels (hudPanel);
+//  - fonts flagged as glowing (titles, big numbers) get a halo in their own colour.
+// Everything is drawn once when it changes; nothing here costs anything per frame.
+struct SkiHud {
+  bool on = false;
+  uint16_t bg = 0, grid = 0;    // background and grid-line colour
+  int gridSize = 0;             // native px, 0 = no grid
+  int cut = 19, lw = 2;         // chamfer and outline width, native px
+  uint8_t glow = 0;             // 0..255
+};
+static SkiHud skiHud;
+
+static inline uint16_t skiBlend565(uint16_t a, uint16_t b, uint8_t t) {
+  uint32_t hi = ((a >> 11) * (255 - t) + (b >> 11) * t + 127) / 255;
+  uint32_t mi = (((a >> 5) & 63) * (255 - t) + ((b >> 5) & 63) * t + 127) / 255;
+  uint32_t lo = ((a & 31) * (255 - t) + (b & 31) * t + 127) / 255;
+  return (uint16_t)((hi << 11) | (mi << 5) | lo);
+}
+// Background (+ grid aligned to the screen: gox/goy = native screen position of this target's 0,0)
+static void skiBgFill(LovyanGFX* d, int X, int Y, int W, int H, int gox, int goy, bool grid) {
+  if (W <= 0 || H <= 0) return;
+  d->fillRect(X, Y, W, H, skiHud.bg);
+  int gs = skiHud.gridSize;
+  if (!grid || gs <= 4 || skiHud.grid == skiHud.bg) return;
+  int x = X + (gs - (((X + gox) % gs) + gs) % gs) % gs;
+  for (; x < X + W; x += gs) d->drawFastVLine(x, Y, H, skiHud.grid);
+  int y = Y + (gs - (((Y + goy) % gs) + gs) % gs) % gs;
+  for (; y < Y + H; y += gs) d->drawFastHLine(X, y, W, skiHud.grid);
+}
+// Chamfered panel (top-left and bottom-right corners cut), native coordinates
+static void skiChamferFill(LovyanGFX* d, int X, int Y, int W, int H, int c, uint16_t col) {
+  if (c * 2 > H) c = H / 2;
+  if (c * 2 > W) c = W / 2;
+  if (c <= 1) { d->fillRect(X, Y, W, H, col); return; }
+  d->fillRect(X, Y + c, W, H - 2 * c, col);
+  d->fillRect(X + c, Y, W - c, c, col);
+  d->fillRect(X, Y + H - c, W - c, c, col);
+  d->fillTriangle(X, Y + c, X + c, Y, X + c, Y + c, col);
+  d->fillTriangle(X + W - c, Y + H - c, X + W - 1, Y + H - c, X + W - c, Y + H - 1, col);
+}
+static void skiChamferLine(LovyanGFX* d, int X, int Y, int W, int H, int c, int lw, uint16_t col) {
+  if (c * 2 > H) c = H / 2;
+  if (c * 2 > W) c = W / 2;
+  if (c < 0) c = 0;
+  if (lw < 1) lw = 1;
+  d->fillRect(X + c, Y, W - c, lw, col);              // top
+  d->fillRect(X + W - lw, Y, lw, H - c, col);         // right
+  d->fillRect(X, Y + H - lw, W - c, lw, col);         // bottom
+  d->fillRect(X, Y + c, lw, H - c, col);              // left
+  if (c > 1) {
+    float h = lw / 2.0f;
+    d->drawWideLine(X + h, Y + c, X + c, Y + h, h, col);
+    d->drawWideLine(X + W - h, Y + H - c, X + W - c, Y + H - h, h, col);
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 class SkiGfx {
@@ -89,15 +156,44 @@ public:
     lock();
     int yoff = applyFont();
     _d->setTextDatum((lgfx::textdatum_t)_datum);
-    if (_hasBg) _d->setTextColor(_fg, _bg); else _d->setTextColor(_fg);
     int X = _ox + x * K + K / 2, Y = _oy + y * K + yoff;
-    int w = _d->drawString(s, X, Y);
-    if (_dirty) {
-      int h = _d->fontHeight();
+    const SkiFontPair* fp = skiFontFind(_font);
+    bool bgKey = skiHud.on && _hasBg && _bg == 0x0000;               // "black" = HUD backdrop
+    bool glow = skiHud.on && skiHud.glow && fp && fp->glow;
+    int w;
+    if (bgKey || glow) {
+      // clear the text box ourselves (backdrop, or the given colour), then draw see-through text
+      int tw = _d->textWidth(s), th = _d->fontHeight();
       int hx = _datum & 3, vy = _datum & 0x1C;
-      int x0 = hx == 1 ? X - w / 2 : (hx == 2 ? X - w : X);
-      int y0 = vy == 0 ? Y : (vy == 4 ? Y - h / 2 : Y - h);
-      mark(x0 - 6, y0 - 6, w + 12, h + 12 + (vy == 16 ? h / 2 : 0));
+      int x0 = hx == 1 ? X - tw / 2 : (hx == 2 ? X - tw : X);
+      int y0 = vy == 0 ? Y : (vy == 4 ? Y - th / 2 : Y - th);
+      int pad = glow ? 4 : 0;
+      if (bgKey) skiBgFill(_d, x0 - pad, y0 - pad, tw + 2 * pad, th + 2 * pad, _gox, _goy, _grid);
+      else if (_hasBg) _d->fillRect(x0 - pad, y0 - pad, tw + 2 * pad, th + 2 * pad, _bg);
+      if (glow) {
+        uint16_t under = (bgKey || !_hasBg) ? skiHud.bg : _bg;
+        uint16_t g1 = skiBlend565(under, _fg, (uint8_t)(skiHud.glow * 30 / 255));
+        uint16_t g2 = skiBlend565(under, _fg, (uint8_t)(skiHud.glow * 75 / 255));
+        static const int8_t o1[8][2] = { {-3,0},{3,0},{0,-3},{0,3},{-2,-2},{2,-2},{-2,2},{2,2} };
+        _d->setTextColor(g1);
+        for (auto& o : o1) _d->drawString(s, X + o[0], Y + o[1]);
+        static const int8_t o2[4][2] = { {-1,0},{1,0},{0,-1},{0,1} };
+        _d->setTextColor(g2);
+        for (auto& o : o2) _d->drawString(s, X + o[0], Y + o[1]);
+      }
+      _d->setTextColor(_fg);
+      w = _d->drawString(s, X, Y);
+      if (_dirty) mark(x0 - pad - 4, y0 - pad - 4, tw + 2 * pad + 8, th + 2 * pad + 8);
+    } else {
+      if (_hasBg) _d->setTextColor(_fg, _bg); else _d->setTextColor(_fg);
+      w = _d->drawString(s, X, Y);
+      if (_dirty) {
+        int h = _d->fontHeight();
+        int hx = _datum & 3, vy = _datum & 0x1C;
+        int x0 = hx == 1 ? X - w / 2 : (hx == 2 ? X - w : X);
+        int y0 = vy == 0 ? Y : (vy == 4 ? Y - h / 2 : Y - h);
+        mark(x0 - 6, y0 - 6, w + 12, h + 12 + (vy == 16 ? h / 2 : 0));
+      }
     }
     unlock();
     return (w + K - 1) / K;
@@ -114,11 +210,37 @@ public:
   int textWidth(const String& s) { return textWidth(s.c_str()); }
 
   // ---- shapes (CYD coordinates) ----
-  void fillScreen(uint16_t c) { if (!_d) return; lock(); _d->fillRect(_ox, _oy, _lw * K, _lh * K, c); mark(_ox, _oy, _lw * K, _lh * K); unlock(); }
+  void fillScreen(uint16_t c) {
+    if (!_d) return;
+    lock();
+    if (skiHud.on && c == 0x0000) skiBgFill(_d, _ox, _oy, _lw * K, _lh * K, _gox, _goy, _grid);
+    else _d->fillRect(_ox, _oy, _lw * K, _lh * K, c);
+    mark(_ox, _oy, _lw * K, _lh * K);
+    unlock();
+  }
   void fillRect(int x, int y, int w, int h, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
-    lock(); _d->fillRect(_ox + x * K, _oy + y * K, w * K, h * K, c); markL(x, y, w, h); unlock();
+    lock();
+    if (skiHud.on && c == 0x0000) skiBgFill(_d, _ox + x * K, _oy + y * K, w * K, h * K, _gox, _goy, _grid);
+    else _d->fillRect(_ox + x * K, _oy + y * K, w * K, h * K, c);
+    markL(x, y, w, h);
+    unlock();
   }
+  // HUD panel in CYD coordinates: chamfered fill (skip with fill == 0x0000: backdrop shows)
+  // and an outline (skip with line == fill). cut < 0: the theme's chamfer.
+  void hudPanel(int x, int y, int w, int h, uint16_t fill, uint16_t line, int cut = -1) {
+    if (!_d || w <= 0 || h <= 0) return;
+    lock();
+    int X = _ox + x * K, Y = _oy + y * K, W = w * K, H = h * K;
+    int c = cut < 0 ? skiHud.cut : cut;
+    if (c > H / 3) c = H / 3;
+    if (fill != 0x0000) skiChamferFill(_d, X, Y, W, H, c, fill);
+    if (line != fill) skiChamferLine(_d, X, Y, W, H, c, skiHud.lw, line);
+    markL(x, y, w, h);
+    unlock();
+  }
+  // Background grid origin for an off-screen canvas that will be pushed at x,y (CYD px)
+  void setGridOrigin(int x, int y) { _grid = true; _gox = x * K; _goy = y * K; }
   void drawRect(int x, int y, int w, int h, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
     lock();
@@ -129,10 +251,27 @@ public:
   }
   void fillRoundRect(int x, int y, int w, int h, int r, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
+    if (skiHud.on && c == 0x0000) { fillRect(x, y, w, h, c); return; }
+    if (skiHud.on) {             // HUD: rounded shapes become chamfered (small radii: square)
+      lock();
+      int H = h * K, cut = r >= 4 ? (skiHud.cut < H / 3 ? skiHud.cut : H / 3) : 0;
+      skiChamferFill(_d, _ox + x * K, _oy + y * K, w * K, H, cut, c);
+      markL(x, y, w, h);
+      unlock();
+      return;
+    }
     lock(); _d->fillSmoothRoundRect(_ox + x * K, _oy + y * K, w * K, h * K, r * K, c); markL(x, y, w, h); unlock();
   }
   void drawRoundRect(int x, int y, int w, int h, int r, uint16_t c) {
     if (!_d || w <= 0 || h <= 0) return;
+    if (skiHud.on) {
+      lock();
+      int H = h * K, cut = r >= 4 ? (skiHud.cut < H / 3 ? skiHud.cut : H / 3) : 0;
+      skiChamferLine(_d, _ox + x * K, _oy + y * K, w * K, H, cut, skiHud.lw, c);
+      markL(x, y, w, h);
+      unlock();
+      return;
+    }
     lock();
     int X = _ox + x * K, Y = _oy + y * K, W = w * K, H = h * K, R = r * K;
     _d->drawRoundRect(X, Y, W, H, R, c);
@@ -224,6 +363,8 @@ protected:
   uint16_t _fg = 0xFFFF, _bg = 0;
   bool _hasBg = false;
   float _ts = 1;
+  bool _grid = false;        // draw the HUD grid in backdrop fills (screen, or canvases with an origin)
+  int _gox = 0, _goy = 0;    // native screen position of this target's 0,0
 
   // Changed-area tracking (only the screen canvas uses it: _dirty set by SkiTab5Canvas)
   struct DirtyRect { int x0, y0, x1, y1; };
@@ -337,6 +478,7 @@ public:
       _d = &M5.Display;          // fallback: draw straight onto the panel
     }
     Serial.printf("[TAB5] display: %s\n", _hw ? "PPA hardware rotate" : "direct to panel (no PPA)");
+    _grid = true; _gox = 0; _goy = 0;
     _d->fillScreen(TFT_BLACK);
     _lw = w; _lh = h; _ox = 0; _oy = 0;
     _panelDue = 0;
