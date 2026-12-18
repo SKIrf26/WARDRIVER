@@ -321,7 +321,7 @@ static const SkiTheme SKI_THEME_SPECTRUM = {
 };
 bool hudTheme = true;     // a studio theme is on (default); Settings > Theme switches back to the colour themes
 uint8_t studioIdx = 0;    // which studio theme: 0 = HUD, 1 = Spectrum
-const SkiTheme& studioTheme() { return studioIdx == 1 ? SKI_THEME_SPECTRUM : SKI_THEME_HUD; }
+#define studioTheme() (studioIdx == 1 ? SKI_THEME_SPECTRUM : SKI_THEME_HUD)   // (macro: Arduino prototypes would precede SkiTheme)
 const char* studioName() { return studioIdx == 1 ? "Spectrum" : "HUD"; }
 const char* bootResetNote = nullptr;   // set at boot after a crash, watchdog or brownout
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
