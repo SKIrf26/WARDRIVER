@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 10  2026-12-17"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 11  2026-12-18"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -308,7 +308,21 @@ static const SkiTheme SKI_THEME_HUD = {
   128, 0, 128,
   48, 30,
 };
-bool hudTheme = true;   // default look; Settings > Theme switches back to the colour themes
+// Spectrum: instrument-panel look from the studio (cyan / magenta / lime, finer grid, no glow).
+// Its faint scanlines are not drawn on the device: on this dark ground they would need a
+// full-screen pass for almost no visible change.
+static const SkiTheme SKI_THEME_SPECTRUM = {
+  { 11, 14, 19 }, { 19, 25, 34 }, { 238, 243, 247 }, { 125, 138, 153 },   // bg, panel, text, muted
+  { 47, 224, 255 }, { 34, 44, 56 },                                       // accent, line
+  { 47, 224, 255 }, { 255, 63, 164 }, { 182, 255, 59 },                   // 2.4 GHz, 5 GHz, BLE
+  14, 3, 18,      // radius, line width, chamfer (px)
+  0, 31, 102,     // glow, scanlines, grid (0-255)
+  32, 50,         // grid size (px), animation fps
+};
+bool hudTheme = true;     // a studio theme is on (default); Settings > Theme switches back to the colour themes
+uint8_t studioIdx = 0;    // which studio theme: 0 = HUD, 1 = Spectrum
+const SkiTheme& studioTheme() { return studioIdx == 1 ? SKI_THEME_SPECTRUM : SKI_THEME_HUD; }
+const char* studioName() { return studioIdx == 1 ? "Spectrum" : "HUD"; }
 const char* bootResetNote = nullptr;   // set at boot after a crash, watchdog or brownout
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
 uint16_t wdgwText   = C565(0, 255, 255);  // electric cyan
@@ -616,12 +630,12 @@ void setBrightness(int val) {
 #define TC(a) C565(a[0], a[1], a[2])
 uint16_t getAccent() {
   if (proMode) return proFrame;
-  if (hudTheme) return TC(SKI_THEME_HUD.accent);
+  if (hudTheme) return TC(studioTheme().accent);
   return wdgwTheme ? wdgwChrome : accentColor;
 }
 uint16_t getTextAccent() {
   if (proMode) return proText;
-  if (hudTheme) return TC(SKI_THEME_HUD.accent);
+  if (hudTheme) return TC(studioTheme().accent);
   return wdgwTheme ? wdgwText : accentColor;
 }
 uint16_t getBtnFill() { return TFT_BLACK; }  // sentinel: "normal" button
@@ -671,7 +685,7 @@ void hudApply() {
   static int last = -1;
   bool on = hudTheme && !proMode;
   if (on) {
-    const SkiTheme& t = SKI_THEME_HUD;
+    const SkiTheme& t = studioTheme();
     skiHud.bg = TC(t.bg);
     skiHud.grid = blend565(TC(t.bg), TC(t.line), t.grid);
     skiHud.gridSize = t.gridSize;
@@ -685,7 +699,7 @@ void hudApply() {
 void paletteRefresh() {
   hudApply();
   if (skiHud.on) {
-    const SkiTheme& t = SKI_THEME_HUD;
+    const SkiTheme& t = studioTheme();
     UI_CARD  = TC(t.panel);
     UI_CARD2 = blend565(TC(t.panel), TC(t.text), 22);
     UI_LINE  = TC(t.line);
@@ -1361,6 +1375,7 @@ bool loadCalibration() {
     accentColor = migrateAccent(calPrefs.getUShort("acc", accentColor));
     wdgwTheme = calPrefs.getBool("wdgw", false);
     hudTheme = calPrefs.getBool("hud", true);
+    studioIdx = calPrefs.getUChar("studio", 0) == 1 ? 1 : 0;
     proMode = calPrefs.getBool("pro", false);
     proWifiOn = calPrefs.getBool("pWifi", true);
     proBleOn = calPrefs.getBool("pBle", true);
@@ -1410,6 +1425,7 @@ bool loadCalibration() {
   accentColor = migrateAccent(doc["accentColor"] | accentColor);
   wdgwTheme = doc["wdgwTheme"] | false;
   hudTheme = doc["hudTheme"] | true;
+  studioIdx = (doc["studioTheme"] | 0) == 1 ? 1 : 0;
   preferredRotation = doc["rotation"] | 0;
   calRotation = doc["calRotation"] | preferredRotation;
   Serial.println("Cal loaded from SD");
@@ -1439,6 +1455,7 @@ void saveCalibration() {
   calPrefs.putUShort("acc", accentColor);
   calPrefs.putBool("wdgw", wdgwTheme);
   calPrefs.putBool("hud", hudTheme);
+  calPrefs.putUChar("studio", studioIdx);
   // clear flags left by themes that were removed before Beta 1
   calPrefs.putBool("lcars", false);
   calPrefs.putBool("kitt", false);
@@ -1483,6 +1500,7 @@ void saveCalibration() {
   doc["accentColor"] = accentColor;
   doc["wdgwTheme"] = wdgwTheme;
   doc["hudTheme"] = hudTheme;
+  doc["studioTheme"] = studioIdx;
   doc["rotation"] = preferredRotation;
   doc["calRotation"] = calRotation;
   serializeJson(doc, f);
@@ -4787,31 +4805,31 @@ const uint16_t colorOptions[] = {
   C565(226, 230, 238), // Chrome
   C565(255, 0, 255)    // WDGW (pink + cyan)
 };
-const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW", "HUD" };
-const int colorCount = 10;   // 9 = HUD (Tab5 theme studio)
+const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW", "HUD", "Spectrum" };
+const int colorCount = 11;   // 9 = HUD, 10 = Spectrum (Tab5 theme studio)
 DragState themeDrag = {};
 void themeGeom(int &top, int &bot) { top = 54; bot = tft.height() - 46; }
 
 void themePaintList() {
   int top, bot; themeGeom(top, bot);
   listPaint(top, bot, 44, colorCount, colorScroll, [&](SkiGfx &g, int i, int x, int y, int w, int h) {
-    bool selected = (i == 9) ? hudTheme : (i == 8) ? (!hudTheme && wdgwTheme) : (!hudTheme && !wdgwTheme && accentColor == colorOptions[i]);
+    bool selected = (i >= 9) ? (hudTheme && studioIdx == i - 9) : (i == 8) ? (!hudTheme && wdgwTheme) : (!hudTheme && !wdgwTheme && accentColor == colorOptions[i]);
     uint16_t fill = selected ? uiRaisedFill() : uiCardFill();
     int rh = h - 6;
     g.fillRoundRect(x, y + 3, w, rh, rh / 2, fill);
     int cx = x + 22, cy = y + 3 + rh / 2;
-    uint16_t a = (i == 9) ? TC(SKI_THEME_HUD.accent) : (i == 8) ? wdgwChrome : colorOptions[i];
+    uint16_t a = (i == 10) ? TC(SKI_THEME_SPECTRUM.accent) : (i == 9) ? TC(SKI_THEME_HUD.accent) : (i == 8) ? wdgwChrome : colorOptions[i];
     g.fillCircle(cx, cy, 8, a);
     if (i == 8) g.fillArc(cx, cy, 8, 0, 270, 90, wdgwText);
     g.setFont(F_M);
     g.setTextDatum(ML_DATUM);
     g.setTextColor(UI_TEXT, fill);
     g.drawString(colorNames[i], x + 42, cy + 1);
-    if (i == 8 || i == 9) {
+    if (i >= 8) {
       g.setFont(F_XS);
       g.setTextDatum(MR_DATUM);
       g.setTextColor(UI_DIM, fill);
-      g.drawString(i == 8 ? "pink + cyan" : "tactical, grid", x + w - (selected ? 34 : 16), cy + 1);
+      g.drawString(i == 8 ? "pink + cyan" : (i == 9 ? "tactical, grid" : "cyan, magenta, lime"), x + w - (selected ? 34 : 16), cy + 1);
     }
     if (selected) drawIconOn(g, ICON_CHECK, 14, x + w - 26, cy - 7, getAccent(), fill);
   });
@@ -4825,8 +4843,9 @@ void drawUIColorScreen() {
   listHint("Drag to scroll");
 }
 
-void applyHudTheme() {
+void applyHudTheme(uint8_t idx) {
   hudTheme = true;
+  studioIdx = idx;
   wdgwTheme = false;
   saveCalibration();
   beep(2, 60);
@@ -4834,7 +4853,7 @@ void applyHudTheme() {
 }
 
 void themeTap(int i) {
-  if (i == 9) applyHudTheme(); else if (i == 8) applyWdgwTheme(); else applyUIColor(colorOptions[i]);
+  if (i >= 9) applyHudTheme(i - 9); else if (i == 8) applyWdgwTheme(); else applyUIColor(colorOptions[i]);
 }
 
 // ---------- Logs (files) ----------
@@ -6957,7 +6976,7 @@ void settingsValue(int action, char* out, size_t n) {
       if (!wdgwTheme) {
         for (int i = 0; i < 8; i++) if (colorOptions[i] == accentColor) nm = colorNames[i];
       }
-      if (hudTheme) nm = "HUD";
+      if (hudTheme) nm = studioName();
       snprintf(out, n, "%s", nm);
       break;
     }
