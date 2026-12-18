@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 11  2026-12-18"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 12  2026-12-18"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -323,6 +323,8 @@ bool hudTheme = true;     // a studio theme is on (default); Settings > Theme sw
 uint8_t studioIdx = 0;    // which studio theme: 0 = HUD, 1 = Spectrum
 #define studioTheme() (studioIdx == 1 ? SKI_THEME_SPECTRUM : SKI_THEME_HUD)   // (macro: Arduino prototypes would precede SkiTheme)
 const char* studioName() { return studioIdx == 1 ? "Spectrum" : "HUD"; }
+extern bool proMode;
+bool specLayout() { return hudTheme && studioIdx == 1 && !proMode; }   // Spectrum: its own home + settings
 const char* bootResetNote = nullptr;   // set at boot after a crash, watchdog or brownout
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
 uint16_t wdgwText   = C565(0, 255, 255);  // electric cyan
@@ -592,7 +594,8 @@ extern bool titleHasStatus;
 void pageClear() {
   tapZoneN = 0;
   titleHasStatus = false;   // only pages that draw a title bar (drawTitleBar) get the status dots
-  tft.setWide(currentScreen == WARDRIVING_SCREEN);
+  tft.setWide(currentScreen == WARDRIVING_SCREEN ||
+              (specLayout() && (currentScreen == HOME_SCREEN || currentScreen == SETTINGS_SCREEN)));
 }
 void tapZone(int x, int y, int w, int h) {
   if (w <= 0 || h <= 0) return;
@@ -3314,6 +3317,14 @@ int transportIcon(int m) {
 void homeGeo(HomeGeo &G) {
   int W = tft.width(), H = tft.height();
   G.land = W > H;
+  if (tft.isWide()) {   // Spectrum home: airspace card left, action column right
+    int cw = 142, cx = W - 12 - cw;
+    G.scope = { 12, 34, cx - 8 - 12, H - 34 - 8 };
+    G.lane = { 0, 0, 0, 0 };
+    G.primary = { cx, 34, cw, 76 };
+    for (int i = 0; i < 3; i++) G.sec[i] = { cx, 116 + i * 40, cw, 34 };
+    return;
+  }
   if (!G.land) {
     G.scope = { W / 2 - 76, 36, 152, 152 };
     G.lane = { 0, 189, W, 38 };
@@ -3440,7 +3451,80 @@ void scopeRenderHud(SkiCanvas &g, int S, unsigned long now) {
   g.pushSprite(scopeRect.x, scopeRect.y);
 }
 
+// Spectrum home: "Airspace now" - per-channel bars from the latest sweep (peak of the last few
+// sweeps drawn faint behind), run totals underneath. Redrawn only when the data changes.
+void airspaceRender(bool force) {
+  static uint32_t lastSig = 0;
+  uint32_t sig = wfVersion * 2654435761u ^ (uint32_t)sessionUnique() ^ (wardriveActive ? 0x80000000u : 0) ^ (uint32_t)studioIdx << 8;
+  if (!force && sig == lastSig) return;
+  lastSig = sig;
+  Rect R = scopeRect;
+  paintRegion(R.x, R.y, R.w, R.h, [&](SkiGfx &g, int bx, int by) {
+    uint16_t f = uiCardFill();
+    uiCardOn(g, bx, by, R.w, R.h, UI_LINE, false, f);
+    g.setFont(F_M);
+    g.setTextDatum(TL_DATUM);
+    g.setTextColor(UI_TEXT, f);
+    g.drawString("Airspace now", bx + 12, by + 9);
+    g.setFont(F_XS);
+    g.setTextDatum(TR_DATUM);
+    g.setTextColor(UI_MUTE, f);
+    g.drawString(SKIRF_TAB5_5GHZ ? "2.4 + 5 GHz channels" : "2.4 GHz channels", bx + R.w - 12, by + 11);
+    int px = bx + 12, py = by + 32, pw = R.w - 24, ph = R.h - 32 - 30;
+    for (int k = 1; k <= 4; k++) g.drawFastHLine(px, py + ph - ph * k / 4, pw, UI_LINE);
+    g.drawFastHLine(px, py + ph, pw, blend565(f, UI_MUTE, 120));
+    auto bar = [&](int bin, int x, int bw) {
+      uint8_t v = 0, pk = 0;
+      for (int rr = 0; rr < min(wfCount, 4); rr++) {
+        uint8_t q = wfRows[(wfHead - rr + WF_ROWS) % WF_ROWS][bin];
+        if (rr == 0) v = q;
+        if (q > pk) pk = q;
+      }
+      uint16_t c = bin < 14 ? C_W24 : C_W5;
+      int hp = pk * ph / 255, hv = v * ph / 255;
+      if (hp > 0) g.fillRect(x, py + ph - hp, bw, hp, blend565(f, c, 60));
+      if (hv > 0) g.fillRect(x, py + ph - max(2, hv), bw, max(2, hv), c);
+    };
+    if (wfCount) {
+      int w24 = WF_BINS > 14 ? pw * 30 / 100 : pw;
+      for (int b = 0; b < 14; b++) { int slot = w24 / 14; bar(b, px + b * slot + slot / 5, max(1, slot * 3 / 5)); }
+      if (WF_BINS > 14) {
+        int x5 = px + pw * 35 / 100, w5 = pw - pw * 35 / 100, n5 = WF_BINS - 14, slot = w5 / n5;
+        for (int b = 0; b < n5; b++) bar(14 + b, x5 + b * slot + slot / 5, max(1, slot * 3 / 5));
+      }
+    } else {
+      g.setFont(F_S);
+      g.setTextDatum(MC_DATUM);
+      g.setTextColor(UI_DIM, f);
+      g.drawString(wardriveActive ? "First sweep coming in" : "Start a run to see the airspace", px + pw / 2, py + ph / 2);
+    }
+    // legend: run totals in band colours, best run on the right
+    char a[16], line[40];
+    int lx = px, ly = by + R.h - 12;
+    g.setFont(F_XS);
+    g.setTextDatum(ML_DATUM);
+    struct { const char* n; uint16_t c; long v; bool on; } lg[3] = {
+      { "2.4 GHz", C_W24, sessionWifi24Total, true }, { "5 GHz", C_W5, sessionWifi5Total, WD_BANDS > 2 }, { "BLE", C_BLE, sessionBleTotal, true } };
+    for (auto &e : lg) {
+      if (!e.on) continue;
+      g.fillRect(lx, ly - 3, 6, 6, e.c);
+      fmtNum((uint32_t)e.v, a, sizeof(a));
+      snprintf(line, sizeof(line), "%s %s", e.n, a);
+      g.setTextColor(e.c, f);
+      lx += 10 + g.drawString(line, lx + 10, ly) + 14;
+    }
+    if (recBestSession > 0) {
+      fmtNum(recBestSession, a, sizeof(a));
+      snprintf(line, sizeof(line), "best %s", a);
+      g.setTextDatum(MR_DATUM);
+      g.setTextColor(UI_MUTE, f);
+      if (lx < px + pw - g.textWidth(line) - 6) g.drawString(line, px + pw, ly);
+    }
+  });
+}
+
 void scopeRender() {
+  if (tft.isWide() && currentScreen == HOME_SCREEN) { airspaceRender(false); return; }
   int S = scopeRect.w;
   if (scopeCanvas.width() != S || !scopeCanvas.getBuffer()) {
     scopeCanvas.deleteSprite();
@@ -3540,9 +3624,47 @@ void drawHomeStatusBar() {
   char st[40];
   snprintf(st, sizeof(st), "%d sats  %s%s", gpsSats, sdReady ? "SD" : (logUseLittleFS ? "Flash" : "No SD"), wifiOn ? "  LAN" : "");
   String sig = String(st) + (gpsValid ? "L" : "-");
+  char c6l[24] = "";
+  if (tft.isWide()) {
+    c6FwLabel(c6l, sizeof(c6l));
+    sig += c6l;
+#if SKIRF_TAB5_5GHZ
+    sig += c5.linked() ? "5" : "-";
+#endif
+  }
   if (homeStatusLast == sig) return;
   homeStatusLast = sig;
   int w = tft.width();
+  if (tft.isWide()) {   // Spectrum status strip: label + value pairs after the wordmark
+    int x = 96;
+    tft.fillRect(x, 2, w - x - 4, 26, TFT_BLACK);
+    tft.setFont(F_XS);
+    tft.setTextDatum(ML_DATUM);
+    char gv[24];
+    snprintf(gv, sizeof(gv), "%s %d", gpsValid ? "3D" : "no fix", gpsSats);
+    struct { const char* k; const char* v; uint16_t c; } it[5] = {
+      { "GPS", gv, gpsValid ? C_OK : UI_TEXT },
+#if SKIRF_TAB5_5GHZ
+      { "5 GHz", c5.linked() ? "C5 linked" : "no C5", c5.linked() ? UI_TEXT : UI_DIM },
+#else
+      { "", "", UI_TEXT },
+#endif
+      { "C6", c6l, UI_TEXT },
+      { "LOG", sdReady ? "SD card" : (logUseLittleFS ? "flash" : "none"), sdReady ? UI_TEXT : C_WARN },
+      { "LAN", wifiOn ? "on" : "", UI_TEXT } };
+    for (auto &e : it) {
+      if (!e.k[0] || !e.v[0]) continue;
+      tft.setTextColor(UI_MUTE, TFT_BLACK);
+      int kw = tft.drawString(e.k, x, 15);
+      tft.setTextColor(e.c, TFT_BLACK);
+      int vw = tft.drawString(e.v, x + kw + 5, 15);
+      x += kw + 5 + vw + 16;
+      if (x > w - 20) break;
+    }
+    tft.drawFastHLine(0, 29, w, UI_LINE);
+    uiResetFont();
+    return;
+  }
   tft.fillRect(w - 130, 4, 126, 24, TFT_BLACK);
   tft.setFont(F_XS);
   tft.setTextDatum(MR_DATUM);
@@ -3585,6 +3707,22 @@ void drawHomePrimary() {
   uint16_t ink = inkOn(f);
   tapZone(r.x, r.y, r.w, r.h);
   tft.fillRect(r.x, r.y, r.w, r.h, TFT_BLACK);
+  if (tft.isWide()) {   // Spectrum: a big solid action with a one-line subtitle
+    tft.hudPanel(r.x, r.y, r.w, r.h, f, f);
+    tft.setFont(F_L);
+    if (tft.textWidth(wardriveActive ? "RECORDING" : "WARDRIVE") > r.w - 12) tft.setFont(F_M);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(ink, f);
+    tft.drawString(wardriveActive ? "Recording" : "Wardrive", r.x + r.w / 2, r.y + r.h / 2 - 7);
+    char sub[32], a[16];
+    if (wardriveActive) { fmtNum(sessionUnique(), a, sizeof(a)); snprintf(sub, sizeof(sub), "%s unique", a); }
+    else snprintf(sub, sizeof(sub), "%s profile", wdTransportLabel(-1));
+    tft.setFont(F_XS);
+    tft.setTextColor(blend565(f, ink, 200), f);
+    tft.drawString(sub, r.x + r.w / 2, r.y + r.h / 2 + 15);
+    uiResetFont();
+    return;
+  }
   if (skiHud.on) tft.hudPanel(r.x, r.y, r.w, r.h, f, f);
   else tft.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, f);
   // play triangle / rec dot as the only glyph on the screen
@@ -3639,6 +3777,7 @@ void drawHomeScreen() {
   if (true) drawHomeStatusBar();
   scopeRect = G.scope;
   scopeOn = true;
+  if (tft.isWide()) { airspaceRender(true); return; }
   scopeRender();
   if (G.land) {
     tft.setFont(F_XS);
@@ -6997,6 +7136,7 @@ void settingsValue(int action, char* out, size_t n) {
 }
 
 void settingsDrawList() {
+  if (tft.isWide()) { settingsDrawGrid(); return; }
   int top, bot;
   settingsViewport(top, bot);
   int w = tft.width();
@@ -7057,6 +7197,68 @@ void settingsDrawList() {
   });
 }
 
+// ---- Spectrum settings: a grid of tiles (full width, no scrolling) ----
+static const char* setShort(int action, const char* label) {
+  switch (action) {
+    case 24: return "C5 radio";
+    case 9: return "WDGW stats";
+    case 6: return "About";
+    case 22: return "Launcher";
+    case 12: return "Cluster";
+    default: return label;
+  }
+}
+static int setGridCount() { int n = 0; for (int i = 0; i < SET_ROW_N; i++) if (SET_ROWS[i].action >= 0) n++; return n; }
+static Rect setGridBack() { return { 8, 6, 84, 28 }; }
+static Rect setGridTile(int k) {
+  int W = tft.width(), H = tft.height(), cols = 5, gap = 6;
+  int n = setGridCount(), rows = (n + cols - 1) / cols;
+  int top = 44, tw = (W - 24 - gap * (cols - 1)) / cols, th = (H - top - 8 - gap * (rows - 1)) / rows;
+  return { 12 + (k % cols) * (tw + gap), top + (k / cols) * (th + gap), tw, th };
+}
+void settingsDrawGrid() {
+  uint16_t acc = getAccent();
+  int k = 0;
+  bool power = false;
+  for (int i = 0; i < SET_ROW_N; i++) {
+    const SetRow &row = SET_ROWS[i];
+    if (row.action < 0) { power = !strcmp(row.label, "Power"); continue; }
+    Rect t = setGridTile(k++);
+    tapZone(t.x, t.y, t.w, t.h);
+    paintRegion(t.x, t.y, t.w, t.h, [&](SkiGfx &g, int bx, int by) {
+      uint16_t f = uiCardFill();
+      uiCardOn(g, bx, by, t.w, t.h, UI_LINE, false, f);
+      uint16_t ic = power ? C_WARN : (row.action == 10 && proMode ? proCyan : acc);
+      // icon top-right, current value top-left, name along the bottom
+      g.drawCircle(bx + t.w - 14, by + 13, 8, blend565(f, ic, 150));
+      drawIconOn(g, row.icon, 10, bx + t.w - 19, by + 8, ic, f);
+      char v[24];
+      settingsValue(row.action, v, sizeof(v));
+      String vs = v[0] ? String(v) : String("Open");
+      g.setFont(F_XS);
+      while (vs.length() > 3 && g.textWidth(vs.c_str()) > t.w - 34) vs = vs.substring(0, vs.length() - 3) + "..";
+      g.setTextDatum(TL_DATUM);
+      g.setTextColor(UI_MUTE, f);
+      g.drawString(vs.c_str(), bx + 8, by + 6);
+      const char* nm = setShort(row.action, row.label);
+      g.setFont(F_S);
+      if (g.textWidth(nm) > t.w - 12) g.setFont(F_XS);
+      g.setTextDatum(BL_DATUM);
+      g.setTextColor(UI_TEXT, f);
+      g.drawString(nm, bx + 8, by + t.h - 5);
+    });
+  }
+}
+int settingsTileAt(int tx, int ty) {
+  int k = 0;
+  for (int i = 0; i < SET_ROW_N; i++) {
+    if (SET_ROWS[i].action < 0) continue;
+    Rect t = setGridTile(k++);
+    if (tx >= t.x - 3 && tx <= t.x + t.w + 3 && ty >= t.y - 3 && ty <= t.y + t.h + 3) return SET_ROWS[i].action;
+  }
+  return -1;
+}
+
 int settingsRowAt(int ty) {
   int top, bot;
   settingsViewport(top, bot);
@@ -7072,7 +7274,20 @@ int settingsRowAt(int ty) {
 
 void drawSettingsScreen() {
   lanesStop();
-  tft.fillScreen(TFT_BLACK);
+  tft.fillScreen(TFT_BLACK);   // (Spectrum: goes full width, see pageClear)
+  if (tft.isWide()) {
+    paletteRefresh();
+    Rect b = setGridBack();
+    drawThemedButton(b.x, b.y, b.w, b.h, "HOME", getBtnFill(), getTextAccent());
+    tft.setFont(F_L);
+    tft.setTextDatum(ML_DATUM);
+    tft.setTextColor(getAccent(), TFT_BLACK);
+    tft.drawString("Settings", b.x + b.w + 14, b.y + b.h / 2 + 1);
+    tft.drawFastHLine(0, 38, tft.width(), UI_LINE);
+    uiResetFont();
+    settingsDrawGrid();
+    return;
+  }
   drawTitleBar("SETTINGS");
   settingsDrawList();
   drawBackButton("HOME");
@@ -7094,7 +7309,7 @@ void settingsTouch(bool touching, int tx, int ty) {
     int top, bot;
     settingsViewport(top, bot);
     int dy = ty - y0;
-    if (!drag && abs(dy) > 10 && y0 >= top && y0 <= bot) drag = true;
+    if (!drag && !tft.isWide() && abs(dy) > 10 && y0 >= top && y0 <= bot) drag = true;
     if (drag) {
       int ns = constrain(s0 - dy, 0, settingsMaxScroll());
       if (ns != settingsScroll && millis() - lastDraw > 35) {
@@ -7110,14 +7325,16 @@ void settingsTouch(bool touching, int tx, int ty) {
     if (drag) return;
     int h = tft.height();
     lastTouchTime = millis();
-    if (y0 >= h - 46 && x0 <= 110) {
+    Rect gb = setGridBack();
+    bool back = tft.isWide() ? (x0 <= gb.x + gb.w + 6 && y0 <= gb.y + gb.h + 6) : (y0 >= h - 46 && x0 <= 110);
+    if (back) {
       currentScreen = HOME_SCREEN;
       drawHomeScreen();
       beep(1, 40);
       touchIgnoreUntilUp = true;
       return;
     }
-    int act = settingsRowAt(y0);
+    int act = tft.isWide() ? settingsTileAt(x0, y0) : settingsRowAt(y0);
     if (act >= 0) {
       if (act == 4) filesReturnTo = SETTINGS_SCREEN;
       activateSettingsItem(act);
