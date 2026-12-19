@@ -87,7 +87,11 @@ struct SkiHud {
   uint16_t bg = 0, grid = 0;    // background and grid-line colour
   int gridSize = 0;             // native px, 0 = no grid
   int cut = 19, lw = 2;         // chamfer and outline width, native px
+  int radius = 0;               // with cut 0: rounded corners (native px), else square
   uint8_t glow = 0;             // 0..255
+  uint8_t tex = 1;              // backdrop texture: 0 none, 1 grid, 2 carbon fibre
+  uint16_t* carbon = nullptr;   // carbon weave tile (gridSize x gridSize), PSRAM
+  int carbonN = 0;
 };
 static SkiHud skiHud;
 static void (*skiClearHook)() = nullptr;   // called when the whole screen is cleared (new page)
@@ -98,12 +102,46 @@ static inline uint16_t skiBlend565(uint16_t a, uint16_t b, uint8_t t) {
   uint32_t lo = ((a & 31) * (255 - t) + (b & 31) * t + 127) / 255;
   return (uint16_t)((hi << 11) | (mi << 5) | lo);
 }
-// Background (+ grid aligned to the screen: gox/goy = native screen position of this target's 0,0)
+// Carbon fibre: a 2 x 2 twill cell of fibre bundles (horizontal / vertical), each lit across its
+// width; built once per theme, then repeated like the grid.
+static void skiCarbonBuild(int n, uint8_t strength) {
+  static int lastN = 0; static uint8_t lastS = 0; static uint16_t lastBg = 0;
+  if (n < 8) n = 8;
+  if (skiHud.carbon && n == lastN && strength == lastS && skiHud.bg == lastBg) return;
+  if (skiHud.carbon && n != lastN) { heap_caps_free(skiHud.carbon); skiHud.carbon = nullptr; }
+  if (!skiHud.carbon) skiHud.carbon = (uint16_t*)heap_caps_malloc((size_t)n * n * 2, MALLOC_CAP_SPIRAM);
+  if (!skiHud.carbon) { skiHud.carbonN = 0; return; }
+  lastN = n; lastS = strength; lastBg = skiHud.bg;
+  int h = n / 2;
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++) {
+      bool horiz = ((x >= h) ^ (y >= h));
+      int lx = x % h, ly = y % h;
+      float t = (horiz ? ly : lx) / (float)(h - 1);          // across the bundle
+      float along = (horiz ? lx : ly) / (float)(h - 1);      // along it: twill shading
+      float b = sinf(t * 3.14159f);                          // lit middle, dark seams
+      float lvl = (0.18f + 0.62f * b * b) * (0.75f + 0.25f * along);
+      uint8_t k = (uint8_t)min(255.0f, strength * 1.4f * lvl);
+      skiHud.carbon[y * n + x] = skiBlend565(skiHud.bg, 0xFFFF, k);
+    }
+  skiHud.carbonN = n;
+}
+
+// Background (+ texture aligned to the screen: gox/goy = native screen position of this target's 0,0)
 static void skiBgFill(LovyanGFX* d, int X, int Y, int W, int H, int gox, int goy, bool grid) {
   if (W <= 0 || H <= 0) return;
+  if (skiHud.tex == 2 && skiHud.carbon && skiHud.carbonN) {
+    int n = skiHud.carbonN;
+    d->setClipRect(X, Y, W, H);
+    int x0 = X - (((X + gox) % n) + n) % n, y0 = Y - (((Y + goy) % n) + n) % n;
+    for (int ty = y0; ty < Y + H; ty += n)
+      for (int tx = x0; tx < X + W; tx += n) d->pushImage(tx, ty, n, n, (const lgfx::rgb565_t*)skiHud.carbon);
+    d->clearClipRect();
+    return;
+  }
   d->fillRect(X, Y, W, H, skiHud.bg);
   int gs = skiHud.gridSize;
-  if (!grid || gs <= 4 || skiHud.grid == skiHud.bg) return;
+  if (skiHud.tex != 1 || !grid || gs <= 4 || skiHud.grid == skiHud.bg) return;
   int x = X + (gs - (((X + gox) % gs) + gs) % gs) % gs;
   for (; x < X + W; x += gs) d->drawFastVLine(x, Y, H, skiHud.grid);
   int y = Y + (gs - (((Y + goy) % gs) + gs) % gs) % gs;
@@ -119,6 +157,21 @@ static void skiChamferFill(LovyanGFX* d, int X, int Y, int W, int H, int c, uint
   d->fillRect(X, Y + H - c, W - c, c, col);
   d->fillTriangle(X, Y + c, X + c, Y, X + c, Y + c, col);
   d->fillTriangle(X + W - c, Y + H - c, X + W - 1, Y + H - c, X + W - c, Y + H - 1, col);
+}
+// Rounded variant (theme radius, used when the theme has no chamfer)
+static void skiRoundFill(LovyanGFX* d, int X, int Y, int W, int H, int r, uint16_t col) {
+  if (r > H / 2) r = H / 2;
+  if (r > W / 2) r = W / 2;
+  if (r <= 1) d->fillRect(X, Y, W, H, col); else d->fillSmoothRoundRect(X, Y, W, H, r, col);
+}
+static void skiRoundLine(LovyanGFX* d, int X, int Y, int W, int H, int r, int lw, uint16_t col) {
+  if (r > H / 2) r = H / 2;
+  if (r > W / 2) r = W / 2;
+  for (int i = 0; i < lw; i++) {
+    int rr = r - i;
+    if (rr > 1) d->drawRoundRect(X + i, Y + i, W - 2 * i, H - 2 * i, rr, col);
+    else d->drawRect(X + i, Y + i, W - 2 * i, H - 2 * i, col);
+  }
 }
 static void skiChamferLine(LovyanGFX* d, int X, int Y, int W, int H, int c, int lw, uint16_t col) {
   if (c * 2 > H) c = H / 2;
@@ -236,8 +289,15 @@ public:
     int X = _ox + x * K, Y = _oy + y * K, W = w * K, H = h * K;
     int c = cut < 0 ? skiHud.cut : cut;
     if (c > H / 3) c = H / 3;
-    if (fill != 0x0000) skiChamferFill(_d, X, Y, W, H, c, fill);
-    if (line != fill) skiChamferLine(_d, X, Y, W, H, c, skiHud.lw, line);
+    if (skiHud.cut == 0 && skiHud.radius > 0) {          // rounded theme (Race)
+      int rr = skiHud.radius;
+      if (fill != 0x0000) skiRoundFill(_d, X, Y, W, H, rr, fill);
+      if (line != fill) skiRoundLine(_d, X, Y, W, H, rr, skiHud.lw, line);
+    } else {
+      if (skiHud.cut == 0) c = 0;                          // square theme (Cockpit)
+      if (fill != 0x0000) skiChamferFill(_d, X, Y, W, H, c, fill);
+      if (line != fill) skiChamferLine(_d, X, Y, W, H, c, skiHud.lw, line);
+    }
     markL(x, y, w, h);
     unlock();
   }
@@ -257,7 +317,8 @@ public:
     if (skiHud.on) {             // HUD: rounded shapes become chamfered (small radii: square)
       lock();
       int H = h * K, cut = r >= 4 ? (skiHud.cut < H / 3 ? skiHud.cut : H / 3) : 0;
-      skiChamferFill(_d, _ox + x * K, _oy + y * K, w * K, H, cut, c);
+      if (skiHud.cut == 0 && skiHud.radius > 0 && r >= 4) skiRoundFill(_d, _ox + x * K, _oy + y * K, w * K, H, skiHud.radius, c);
+      else skiChamferFill(_d, _ox + x * K, _oy + y * K, w * K, H, cut, c);
       markL(x, y, w, h);
       unlock();
       return;
@@ -269,7 +330,8 @@ public:
     if (skiHud.on) {
       lock();
       int H = h * K, cut = r >= 4 ? (skiHud.cut < H / 3 ? skiHud.cut : H / 3) : 0;
-      skiChamferLine(_d, _ox + x * K, _oy + y * K, w * K, H, cut, skiHud.lw, c);
+      if (skiHud.cut == 0 && skiHud.radius > 0 && r >= 4) skiRoundLine(_d, _ox + x * K, _oy + y * K, w * K, H, skiHud.radius, skiHud.lw, c);
+      else skiChamferLine(_d, _ox + x * K, _oy + y * K, w * K, H, cut, skiHud.lw, c);
       markL(x, y, w, h);
       unlock();
       return;

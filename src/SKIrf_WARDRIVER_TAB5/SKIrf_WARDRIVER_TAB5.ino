@@ -71,7 +71,7 @@ SkiHuntC6 huntC6;
 
 // ---------------- USER CONFIG ----------------
 #define SKIRF_VERSION      "Beta 2"          // shown on the boot screen
-#define SKIRF_BUILD        "T5 build 12  2026-12-18"   // bump for every Tab5 release: boot screen + serial + portal
+#define SKIRF_BUILD        "T5 build 13  2026-12-19"   // bump for every Tab5 release: boot screen + serial + portal
 #define SKIRF_APP_RELEASE  "0.2.0-beta.2"    // written into every WiGLE CSV header
 // This CYD's ST7789 shows R and B swapped on the glass. Every colour in the
 // sketch goes through C565(r,g,b) below, so if a different panel ever shows
@@ -122,7 +122,7 @@ struct Lane {
 };
 // Wardriving dashboard layout
 struct Blip { uint8_t ang, rad, kind; unsigned long t; };
-struct HomeGeo { Rect scope, lane, primary, sec[3]; bool land; };
+struct HomeGeo { Rect scope, lane, primary, sec[3], prof[3]; bool land; int nprof; };   // prof: Cockpit profile buttons
 struct SetRow { const char* label; int8_t action; int8_t icon; };
 struct DragState { bool down, drag; int x0, y0, s0; unsigned long last; };
 typedef std::function<void(SkiGfx&, int idx, int x, int y, int w, int h)> RowFn;
@@ -146,7 +146,7 @@ const lgfx::IFont* F_XL = &fntXL;
 const lgfx::IFont* F_DS = &fntDS;
 const lgfx::IFont* F_DK = &fntDK;
 bool fontsReady = false;
-const lgfx::IFont* fontHud[3] = {};
+const lgfx::IFont* fontHud[3][3] = {};   // [face][M, L, XL]
 const lgfx::IFont* fontSaira[3] = {};
 const lgfx::IFont* fontOrb[2] = {};
 void initFonts() {
@@ -172,27 +172,30 @@ void initFonts() {
     nf[i].loadFont(&nw[i]);
     skiFontPair(tw[i].logical, &nf[i]);
   }
-  // HUD theme faces (Orbitron) for M / L / XL; the Saira twins are kept to switch back
-  static lgfx::PointerWrapper hw[3];
-  static lgfx::VLWfont hf[3];
-  const uint8_t* hd[3] = { HUDN_M, HUDN_L, HUDN_XL };
-  size_t hn[3] = { sizeof(HUDN_M), sizeof(HUDN_L), sizeof(HUDN_XL) };
-  for (int i = 0; i < 3; i++) {
-    hw[i] = lgfx::PointerWrapper(hd[i], hn[i]);
-    hf[i].loadFont(&hw[i]);
-    fontHud[i] = &hf[i];
-    fontSaira[i] = &nf[2 + i];
-  }
+  // Studio theme faces for M / L / XL (Orbitron, Teko, B612 Mono); the Saira twins are kept to switch back
+  static lgfx::PointerWrapper hw[3][3];
+  static lgfx::VLWfont hf[3][3];
+  const uint8_t* hd[3][3] = { { HUDN_M, HUDN_L, HUDN_XL }, { TEKN_M, TEKN_L, TEKN_XL }, { B6N_M, B6N_L, B6N_XL } };
+  size_t hn[3][3] = { { sizeof(HUDN_M), sizeof(HUDN_L), sizeof(HUDN_XL) }, { sizeof(TEKN_M), sizeof(TEKN_L), sizeof(TEKN_XL) },
+                      { sizeof(B6N_M), sizeof(B6N_L), sizeof(B6N_XL) } };
+  for (int f = 0; f < 3; f++)
+    for (int i = 0; i < 3; i++) {
+      hw[f][i] = lgfx::PointerWrapper(hd[f][i], hn[f][i]);
+      hf[f][i].loadFont(&hw[f][i]);
+      fontHud[f][i] = &hf[f][i];
+    }
+  for (int i = 0; i < 3; i++) fontSaira[i] = &nf[2 + i];
   fontOrb[0] = &nf[7]; fontOrb[1] = &nf[8];
   fontsReady = true;
 }
 // HUD on: Orbitron for buttons (M), titles (L) and hero numbers (XL); titles, numbers and the
 // wordmark glow. Off: the Saira faces, no glow.
-void hudFonts(bool on) {
+void hudFonts(bool on, int face = 0) {
   if (!fontsReady) return;
-  skiFontSet(F_M, on ? fontHud[0] : fontSaira[0], false);
-  skiFontSet(F_L, on ? fontHud[1] : fontSaira[1], on);
-  skiFontSet(F_XL, on ? fontHud[2] : fontSaira[2], on);
+  if (face < 0 || face > 2) face = 0;
+  skiFontSet(F_M, on ? fontHud[face][0] : fontSaira[0], false);
+  skiFontSet(F_L, on ? fontHud[face][1] : fontSaira[1], on);
+  skiFontSet(F_XL, on ? fontHud[face][2] : fontSaira[2], on);
   skiFontSet(&fonts::Orbitron_Light_24, fontOrb[0], on);
   skiFontSet(&fonts::Orbitron_Light_32, fontOrb[1], on);
 }
@@ -299,6 +302,9 @@ struct SkiTheme {
   uint8_t radius, lineW, chamfer;   // native px
   uint8_t glow, scanlines, grid;    // 0..255
   uint8_t gridSize, animFps;
+  uint8_t texture;   // backdrop: 0 none, 1 grid, 2 carbon fibre
+  uint8_t layout;    // pages: 0 HUD (classic home/settings), 1 Spectrum, 2 Cockpit, 3 Race
+  uint8_t face;      // titles / buttons / numbers: 0 Orbitron, 1 Teko, 2 B612 Mono
 };
 static const SkiTheme SKI_THEME_HUD = {
   { 7, 10, 9 }, { 14, 20, 18 }, { 226, 236, 230 }, { 111, 130, 121 },
@@ -307,6 +313,7 @@ static const SkiTheme SKI_THEME_HUD = {
   5, 2, 19,
   128, 0, 128,
   48, 30,
+  1, 0, 0,        // grid, HUD pages, Orbitron
 };
 // Spectrum: instrument-panel look from the studio (cyan / magenta / lime, finer grid, no glow).
 // Its faint scanlines are not drawn on the device: on this dark ground they would need a
@@ -318,13 +325,39 @@ static const SkiTheme SKI_THEME_SPECTRUM = {
   14, 3, 18,      // radius, line width, chamfer (px)
   0, 31, 102,     // glow, scanlines, grid (0-255)
   32, 50,         // grid size (px), animation fps
+  1, 1, 0,        // grid, Spectrum pages, Orbitron
+};
+// Cockpit: fighter MFD - green phosphor, square frames, edge buttons, tapes and a B-scope.
+static const SkiTheme SKI_THEME_COCKPIT = {
+  { 2, 6, 4 }, { 6, 16, 10 }, { 191, 255, 208 }, { 79, 138, 97 },   // bg, panel, text, muted
+  { 61, 255, 122 }, { 20, 58, 34 },                                 // accent, line
+  { 61, 255, 122 }, { 79, 227, 255 }, { 255, 210, 61 },             // 2.4 GHz, 5 GHz, BLE
+  0, 2, 0,        // radius, line width, chamfer (px)
+  89, 15, 0,      // glow, scanlines, texture strength (0-255)
+  48, 30,         // texture size (px), animation fps
+  0, 2, 2,        // no texture, Cockpit pages, B612 Mono
+};
+// Race: race-car dash - carbon fibre, rounded panels, shift lights, timing tower.
+static const SkiTheme SKI_THEME_RACE = {
+  { 10, 10, 11 }, { 22, 22, 25 }, { 245, 245, 245 }, { 139, 142, 149 },   // bg, panel, text, muted
+  { 255, 42, 31 }, { 43, 44, 49 },                                        // accent, line
+  { 43, 217, 107 }, { 255, 204, 0 }, { 58, 160, 255 },                    // 2.4 GHz, 5 GHz, BLE
+  10, 3, 0,       // radius, line width, chamfer (px)
+  191, 0, 51,     // glow, scanlines, texture strength (0-255)
+  60, 30,         // texture size (px), animation fps
+  2, 3, 1,        // carbon fibre, Race pages, Teko
 };
 bool hudTheme = true;     // a studio theme is on (default); Settings > Theme switches back to the colour themes
-uint8_t studioIdx = 0;    // which studio theme: 0 = HUD, 1 = Spectrum
-#define studioTheme() (studioIdx == 1 ? SKI_THEME_SPECTRUM : SKI_THEME_HUD)   // (macro: Arduino prototypes would precede SkiTheme)
-const char* studioName() { return studioIdx == 1 ? "Spectrum" : "HUD"; }
+uint8_t studioIdx = 0;    // which studio theme: 0 HUD, 1 Spectrum, 2 Cockpit, 3 Race
+#define STUDIO_N 4
+static const SkiTheme* const STUDIO_THEMES[STUDIO_N] = { &SKI_THEME_HUD, &SKI_THEME_SPECTRUM, &SKI_THEME_COCKPIT, &SKI_THEME_RACE };
+static const char* const STUDIO_NAMES[STUDIO_N] = { "HUD", "Spectrum", "Cockpit", "Race" };
+#define studioTheme() (*STUDIO_THEMES[studioIdx < STUDIO_N ? studioIdx : 0])   // (macro: Arduino prototypes would precede SkiTheme)
+const char* studioName() { return STUDIO_NAMES[studioIdx < STUDIO_N ? studioIdx : 0]; }
 extern bool proMode;
-bool specLayout() { return hudTheme && studioIdx == 1 && !proMode; }   // Spectrum: its own home + settings
+// Page style of the active theme: 0 classic (HUD, colour themes, Pro), 1 Spectrum, 2 Cockpit, 3 Race
+uint8_t pageStyle() { return (hudTheme && !proMode) ? studioTheme().layout : 0; }
+bool specLayout() { return pageStyle() != 0; }   // a studio layout: its own full-width home + settings
 const char* bootResetNote = nullptr;   // set at boot after a crash, watchdog or brownout
 uint16_t wdgwChrome = C565(255, 32, 160); // hot pink
 uint16_t wdgwText   = C565(0, 255, 255);  // electric cyan
@@ -693,11 +726,15 @@ void hudApply() {
     skiHud.grid = blend565(TC(t.bg), TC(t.line), t.grid);
     skiHud.gridSize = t.gridSize;
     skiHud.cut = t.chamfer;
+    skiHud.radius = t.radius;
     skiHud.lw = t.lineW;
     skiHud.glow = t.glow;
+    skiHud.tex = t.texture;
+    if (t.texture == 2) skiCarbonBuild(t.gridSize, t.grid);
   }
   skiHud.on = on;
-  if ((int)on != last) { last = on; hudFonts(on); }
+  int key = on ? 1 + studioTheme().face : 0;
+  if (key != last) { last = key; hudFonts(on, on ? studioTheme().face : 0); }
 }
 void paletteRefresh() {
   hudApply();
@@ -1378,7 +1415,7 @@ bool loadCalibration() {
     accentColor = migrateAccent(calPrefs.getUShort("acc", accentColor));
     wdgwTheme = calPrefs.getBool("wdgw", false);
     hudTheme = calPrefs.getBool("hud", true);
-    studioIdx = calPrefs.getUChar("studio", 0) == 1 ? 1 : 0;
+    studioIdx = calPrefs.getUChar("studio", 0); if (studioIdx >= STUDIO_N) studioIdx = 0;
     proMode = calPrefs.getBool("pro", false);
     proWifiOn = calPrefs.getBool("pWifi", true);
     proBleOn = calPrefs.getBool("pBle", true);
@@ -1428,7 +1465,7 @@ bool loadCalibration() {
   accentColor = migrateAccent(doc["accentColor"] | accentColor);
   wdgwTheme = doc["wdgwTheme"] | false;
   hudTheme = doc["hudTheme"] | true;
-  studioIdx = (doc["studioTheme"] | 0) == 1 ? 1 : 0;
+  studioIdx = doc["studioTheme"] | 0; if (studioIdx >= STUDIO_N) studioIdx = 0;
   preferredRotation = doc["rotation"] | 0;
   calRotation = doc["calRotation"] | preferredRotation;
   Serial.println("Cal loaded from SD");
@@ -3317,6 +3354,8 @@ int transportIcon(int m) {
 void homeGeo(HomeGeo &G) {
   int W = tft.width(), H = tft.height();
   G.land = W > H;
+  G.nprof = 0;
+  if (tft.isWide() && pageStyle() >= 2) { studioHomeGeo(G); return; }   // Cockpit / Race (StudioPages.ino)
   if (tft.isWide()) {   // Spectrum home: airspace card left, action column right
     int cw = 142, cx = W - 12 - cw;
     G.scope = { 12, 34, cx - 8 - 12, H - 34 - 8 };
@@ -3351,6 +3390,7 @@ int homeTileHit(int tx, int ty) {
   auto in = [&](const Rect &r, int p) { return tx >= r.x - p && tx <= r.x + r.w + p && ty >= r.y - p && ty <= r.y + r.h + p; };
   if (in(G.primary, 5)) return 0;
   for (int i = 0; i < 3; i++) if (in(G.sec[i], 3)) return i + 1;
+  for (int i = 0; i < G.nprof; i++) if (in(G.prof[i], 3)) return 4 + i;   // Cockpit: CAR / MOTO / WALK
   return -1;
 }
 
@@ -3524,7 +3564,10 @@ void airspaceRender(bool force) {
 }
 
 void scopeRender() {
-  if (tft.isWide() && currentScreen == HOME_SCREEN) { airspaceRender(false); return; }
+  if (tft.isWide() && currentScreen == HOME_SCREEN) {
+    if (pageStyle() >= 2) studioHomeTick(false); else airspaceRender(false);
+    return;
+  }
   int S = scopeRect.w;
   if (scopeCanvas.width() != S || !scopeCanvas.getBuffer()) {
     scopeCanvas.deleteSprite();
@@ -3635,6 +3678,7 @@ void drawHomeStatusBar() {
   if (homeStatusLast == sig) return;
   homeStatusLast = sig;
   int w = tft.width();
+  if (tft.isWide() && pageStyle() >= 2) { studioHomeStatus(c6l, wifiOn); return; }
   if (tft.isWide()) {   // Spectrum status strip: label + value pairs after the wordmark
     int x = 96;
     tft.fillRect(x, 2, w - x - 4, 26, TFT_BLACK);
@@ -3707,6 +3751,7 @@ void drawHomePrimary() {
   uint16_t ink = inkOn(f);
   tapZone(r.x, r.y, r.w, r.h);
   tft.fillRect(r.x, r.y, r.w, r.h, TFT_BLACK);
+  if (tft.isWide() && pageStyle() >= 2) { studioHomePrimary(r); return; }
   if (tft.isWide()) {   // Spectrum: a big solid action with a one-line subtitle
     tft.hudPanel(r.x, r.y, r.w, r.h, f, f);
     tft.setFont(F_L);
@@ -3746,6 +3791,12 @@ void drawHomeScreen() {
   lanesStop();
   scopeOn = false;
   tft.fillScreen(TFT_BLACK);
+  if (tft.isWide() && pageStyle() >= 2) {   // Cockpit / Race home (StudioPages.ino)
+    homeStatusLast = "";
+    studioHomeDraw();
+    scopeOn = true;
+    return;
+  }
   HomeGeo G; homeGeo(G);
   int w = tft.width();
   {
@@ -3879,6 +3930,7 @@ void wdLayout(WdLayout &L) {
   int W = tft.width(), H = tft.height();
   L.land = (W > H);
   L.wide = tft.isWide();
+  if (L.wide && pageStyle() >= 2) { studioWdLayout(L); return; }   // Cockpit / Race live run
   if (L.wide) {
     // Spectrum layout on the full 1280 px: status strip + buttons, count tiles, waterfall + hits
     L.btnMain = { W - 12 - 104, 5, 104, 30 };
@@ -4339,6 +4391,7 @@ void wdDrawButtons(bool force) {
 
 void wdPaintDynamic(bool all) {
   WdLayout L; wdLayout(L);
+  if (L.wide && pageStyle() >= 2) { studioWdPaint(L, all); return; }
   if (L.wide) {
     static uint32_t wfDrawn = 0xFFFFFFFF;
     paintRegion(L.top.x, L.top.y, L.top.w, L.top.h, [&](SkiGfx &g, int bx, int by) { wdDrawTop(g, bx, by, L.top.w, L.top.h); });
@@ -4944,8 +4997,8 @@ const uint16_t colorOptions[] = {
   C565(226, 230, 238), // Chrome
   C565(255, 0, 255)    // WDGW (pink + cyan)
 };
-const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW", "HUD", "Spectrum" };
-const int colorCount = 11;   // 9 = HUD, 10 = Spectrum (Tab5 theme studio)
+const char* colorNames[] = { "Mint", "Ice", "Gold", "Ember", "Siren", "Neon", "Cobalt", "Chrome", "WDGW", "HUD", "Spectrum", "Cockpit", "Race" };
+const int colorCount = 13;   // 9.. = studio themes (HUD, Spectrum, Cockpit, Race)
 DragState themeDrag = {};
 void themeGeom(int &top, int &bot) { top = 54; bot = tft.height() - 46; }
 
@@ -4957,7 +5010,7 @@ void themePaintList() {
     int rh = h - 6;
     g.fillRoundRect(x, y + 3, w, rh, rh / 2, fill);
     int cx = x + 22, cy = y + 3 + rh / 2;
-    uint16_t a = (i == 10) ? TC(SKI_THEME_SPECTRUM.accent) : (i == 9) ? TC(SKI_THEME_HUD.accent) : (i == 8) ? wdgwChrome : colorOptions[i];
+    uint16_t a = (i >= 9) ? TC(STUDIO_THEMES[i - 9]->accent) : (i == 8) ? wdgwChrome : colorOptions[i];
     g.fillCircle(cx, cy, 8, a);
     if (i == 8) g.fillArc(cx, cy, 8, 0, 270, 90, wdgwText);
     g.setFont(F_M);
@@ -4968,7 +5021,8 @@ void themePaintList() {
       g.setFont(F_XS);
       g.setTextDatum(MR_DATUM);
       g.setTextColor(UI_DIM, fill);
-      g.drawString(i == 8 ? "pink + cyan" : (i == 9 ? "tactical, grid" : "cyan, magenta, lime"), x + w - (selected ? 34 : 16), cy + 1);
+      static const char* const capt[5] = { "pink + cyan", "tactical, grid", "cyan, magenta, lime", "fighter MFD", "race dash, carbon" };
+      g.drawString(capt[i - 8], x + w - (selected ? 34 : 16), cy + 1);
     }
     if (selected) drawIconOn(g, ICON_CHECK, 14, x + w - 26, cy - 7, getAccent(), fill);
   });
@@ -7209,7 +7263,10 @@ static const char* setShort(int action, const char* label) {
   }
 }
 static int setGridCount() { int n = 0; for (int i = 0; i < SET_ROW_N; i++) if (SET_ROWS[i].action >= 0) n++; return n; }
-static Rect setGridBack() { return { 8, 6, 84, 28 }; }
+static Rect setGridBack() {
+  if (pageStyle() == 2) return ckOsbRect('b', 0);   // Cockpit: HOME is the first bottom edge button
+  return { 8, 6, 84, 28 };
+}
 static Rect setGridTile(int k) {
   int W = tft.width(), H = tft.height(), cols = 5, gap = 6;
   int n = setGridCount(), rows = (n + cols - 1) / cols;
@@ -7217,6 +7274,7 @@ static Rect setGridTile(int k) {
   return { 12 + (k % cols) * (tw + gap), top + (k / cols) * (th + gap), tw, th };
 }
 void settingsDrawGrid() {
+  if (pageStyle() == 2) { ckSettingsDraw(); return; }
   uint16_t acc = getAccent();
   int k = 0;
   bool power = false;
@@ -7229,6 +7287,29 @@ void settingsDrawGrid() {
       uint16_t f = uiCardFill();
       uiCardOn(g, bx, by, t.w, t.h, UI_LINE, false, f);
       uint16_t ic = power ? C_WARN : (row.action == 10 && proMode ? proCyan : acc);
+      if (pageStyle() == 3) {   // Race: numbered dash tiles with a status light
+        char num[4];
+        snprintf(num, sizeof(num), "%02d", k);
+        g.setFont(F_M);
+        g.setTextDatum(TL_DATUM);
+        g.setTextColor(UI_MUTE, f);
+        g.drawString(num, bx + 8, by + 4);
+        g.fillCircle(bx + t.w - 11, by + 10, 3, ic);
+        const char* nm = setShort(row.action, row.label);
+        g.setFont(F_M);
+        if (g.textWidth(nm) > t.w - 12) g.setFont(F_S);
+        g.setTextDatum(BL_DATUM);
+        g.setTextColor(UI_TEXT, f);
+        g.drawString(nm, bx + 8, by + t.h - 12);
+        char v[24];
+        settingsValue(row.action, v, sizeof(v));
+        String vs = v[0] ? String(v) : String("Open");
+        g.setFont(F_XS);
+        while (vs.length() > 3 && g.textWidth(vs.c_str()) > t.w - 12) vs = vs.substring(0, vs.length() - 3) + "..";
+        g.setTextColor(UI_MUTE, f);
+        g.drawString(vs.c_str(), bx + 8, by + t.h - 3);
+        return;
+      }
       // icon top-right, current value top-left, name along the bottom
       g.drawCircle(bx + t.w - 14, by + 13, 8, blend565(f, ic, 150));
       drawIconOn(g, row.icon, 10, bx + t.w - 19, by + 8, ic, f);
@@ -7250,6 +7331,7 @@ void settingsDrawGrid() {
   }
 }
 int settingsTileAt(int tx, int ty) {
+  if (pageStyle() == 2) return ckSettingsHit(tx, ty);
   int k = 0;
   for (int i = 0; i < SET_ROW_N; i++) {
     if (SET_ROWS[i].action < 0) continue;
@@ -7277,12 +7359,13 @@ void drawSettingsScreen() {
   tft.fillScreen(TFT_BLACK);   // (Spectrum: goes full width, see pageClear)
   if (tft.isWide()) {
     paletteRefresh();
+    if (pageStyle() == 2) { settingsDrawGrid(); return; }   // Cockpit: MENU page with edge buttons
     Rect b = setGridBack();
     drawThemedButton(b.x, b.y, b.w, b.h, "HOME", getBtnFill(), getTextAccent());
     tft.setFont(F_L);
     tft.setTextDatum(ML_DATUM);
     tft.setTextColor(getAccent(), TFT_BLACK);
-    tft.drawString("Settings", b.x + b.w + 14, b.y + b.h / 2 + 1);
+    tft.drawString(pageStyle() == 3 ? "Setup" : "Settings", b.x + b.w + 14, b.y + b.h / 2 + 1);
     tft.drawFastHLine(0, 38, tft.width(), UI_LINE);
     uiResetFont();
     settingsDrawGrid();
@@ -7326,7 +7409,8 @@ void settingsTouch(bool touching, int tx, int ty) {
     int h = tft.height();
     lastTouchTime = millis();
     Rect gb = setGridBack();
-    bool back = tft.isWide() ? (x0 <= gb.x + gb.w + 6 && y0 <= gb.y + gb.h + 6) : (y0 >= h - 46 && x0 <= 110);
+    bool back = tft.isWide() ? (x0 >= gb.x - 6 && x0 <= gb.x + gb.w + 6 && y0 >= gb.y - 6 && y0 <= gb.y + gb.h + 6)
+                             : (y0 >= h - 46 && x0 <= 110);
     if (back) {
       currentScreen = HOME_SCREEN;
       drawHomeScreen();
@@ -8833,8 +8917,13 @@ static void panelRow(M5Canvas& g, int x, int& y, int w, const char* label, const
 static int panelCard(M5Canvas& g, int x, int y, int w, int rows, const char* title, uint16_t col) {
   int h = 48 + rows * PANEL_ROW + 8;
   if (skiHud.on) {
-    skiChamferFill(&g, x, y, w, h, skiHud.cut, UI_CARD);
-    skiChamferLine(&g, x, y, w, h, skiHud.cut, skiHud.lw, blend565(UI_CARD, col, 130));
+    if (skiHud.cut == 0 && skiHud.radius > 0) {
+      skiRoundFill(&g, x, y, w, h, skiHud.radius, UI_CARD);
+      skiRoundLine(&g, x, y, w, h, skiHud.radius, skiHud.lw, blend565(UI_CARD, col, 130));
+    } else {
+      skiChamferFill(&g, x, y, w, h, skiHud.cut, UI_CARD);
+      skiChamferLine(&g, x, y, w, h, skiHud.cut, skiHud.lw, blend565(UI_CARD, col, 130));
+    }
     g.fillRect(x + skiHud.cut + 6, y, 40, skiHud.lw + 1, col);   // HUD: accent tab on the top edge
   } else {
     g.fillSmoothRoundRect(x, y, w, h, 18, UI_CARD);
@@ -9385,6 +9474,11 @@ void loop() {
           settingsScroll = 0;
           drawSettingsScreen();
           beep(1, 35);
+          touchIgnoreUntilUp = true;
+        } else if (tile >= 4 && tile <= 6 && !wardriveActive) {   // Cockpit: pick the profile right here
+          applyTransportProfile(tile - 4);
+          saveCalibration();
+          drawHomeScreen();
           touchIgnoreUntilUp = true;
         }
       }
